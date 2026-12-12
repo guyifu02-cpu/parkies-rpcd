@@ -1,0 +1,34 @@
+﻿__pycache__/
+*.py[cod]
+*.pyo
+
+# 闈欐€佹鏌ョ紦瀛?.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# 鐢熸垚鐗╋紙婧愮爜鏍戦噷涓嶆斁缁撴灉鍥撅級
+results/
+figures/
+runs/
+
+# 瀹為獙浜х墿锛歞emo_* 鍐呭惈鎸囧悜 E:\CHAPTER4_CLEAN\results 鐨勭洰褰曡仈鎺ワ紝
+# 缁濅笉鍏ュ簱锛堥伩鍏?git clean / checkout 椤虹潃鑱旀帴鐮村潖鐪熷疄缁撴灉鏍戯級
+demo_e1/
+demo_e1_full/
+demo_e6b/
+
+# 鏍圭洰褰曟暎钀界殑鐢熸垚鍥句笌鍘嗗彶褰掓。
+/*.png
+/*.zip
+
+# 鐜澶囦唤
+_env_backup/
+
+# 回归工具的临时输出（不入库）
+.regression_scratch/
+
+# 本地实验产物（不入库）
+demo_*/
+results/
+figures/_raw/
+figures/_verify/

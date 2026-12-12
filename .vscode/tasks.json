@@ -1,0 +1,204 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "① 自检 smoke",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/run_and_plot.ps1",
+        "-Exp",
+        "SMOKE"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "② 演示 E1：表4-7 + 图4-03（20 轮）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/run_and_plot.ps1",
+        "-Exp",
+        "E1",
+        "-Episodes",
+        "20",
+        "-Out",
+        "demo_e1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8",
+          "OMP_NUM_THREADS": "1"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "③ 演示 E7：图4-04 典型日轨迹（30 轮）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/run_and_plot.ps1",
+        "-Exp",
+        "E7",
+        "-Episodes",
+        "30",
+        "-Out",
+        "demo_e7"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8",
+          "OMP_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "④ 演示 E2：图4-05 收敛对比（20 轮）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-File",
+        "${workspaceFolder}/run_and_plot.ps1",
+        "-Exp",
+        "E2",
+        "-Episodes",
+        "20",
+        "-Out",
+        "demo_e2"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8",
+          "OMP_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "⑤ 跑完三个演示（E1→E7→E2）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-Command",
+        "& '${workspaceFolder}/run_and_plot.ps1' -Exp E1 -Episodes 20 -Out demo_e1; & '${workspaceFolder}/run_and_plot.ps1' -Exp E7 -Episodes 30 -Out demo_e7; & '${workspaceFolder}/run_and_plot.ps1' -Exp E2 -Episodes 20 -Out demo_e2"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8",
+          "OMP_NUM_THREADS": "1"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "⑥ 生成论文原图（18 张，用归档数据）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-Command",
+        "$env:CHAPTER4_DATA_ROOT='E:\\CHAPTER4_CLEAN\\results'; & 'C:\\Users\\10078\\anaconda3\\python.exe' main.py figures"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "出图 demo_e1（表4-7 + 图4-03）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-Command",
+        "& 'C:\\Users\\10078\\anaconda3\\python.exe' plot_run.py demo_e1"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "出图 demo_e7（图4-04 轨迹）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-Command",
+        "& 'C:\\Users\\10078\\anaconda3\\python.exe' plot_run.py demo_e7"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "出图 demo_e2（图4-05 收敛）",
+      "type": "shell",
+      "command": "powershell",
+      "args": [
+        "-ExecutionPolicy",
+        "Bypass",
+        "-NoProfile",
+        "-Command",
+        "& 'C:\\Users\\10078\\anaconda3\\python.exe' plot_run.py demo_e2"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        }
+      },
+      "problemMatcher": []
+    }
+  ]
+}

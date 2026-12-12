@@ -1,0 +1,236 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "★ 生成全部图（用论文 results，约 2 分钟）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "figures"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "CHAPTER4_DATA_ROOT": "E:\\CHAPTER4_CLEAN\\results"
+      }
+    },
+    {
+      "name": "① 自检 (smoke)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "smoke"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "② 列出全部实验",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "list"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    },
+    {
+      "name": "③ E1 主对比 (100 轮 / 种子 2024)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E1",
+        "--episodes",
+        "100",
+        "--eval-every",
+        "25",
+        "--seeds",
+        "2024",
+        "--out",
+        "results_e1_100ep"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "④ E1 主对比 (300 轮 / 5 种子, 论文口径)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E1",
+        "--out",
+        "results_e1_full"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "⑤ E6b 机制消融 (快速回归)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E6b",
+        "--episodes",
+        "1",
+        "--eval-every",
+        "1",
+        "--seeds",
+        "2024",
+        "--out",
+        "results_e6b"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "⑥ 只跑某一个方法 (改 --methods)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E1",
+        "--episodes",
+        "100",
+        "--seeds",
+        "2024",
+        "--methods",
+        "RPCD-LyDDPG",
+        "--out",
+        "results_single"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "⑦ 只出图 (不训练)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "figures"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8"
+      }
+    },
+    {
+      "name": "② E1 主对比 20 轮（表4-7 + 图4-03）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E1",
+        "--episodes",
+        "20",
+        "--eval-every",
+        "10",
+        "--seeds",
+        "2024",
+        "--out",
+        "demo_e1"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "③ E7 典型日轨迹 30 轮（图4-04）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E7",
+        "--episodes",
+        "30",
+        "--eval-every",
+        "10",
+        "--seeds",
+        "2024",
+        "--out",
+        "demo_e7"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    },
+    {
+      "name": "④ E2 收敛对比 20 轮（图4-05）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/main.py",
+      "args": [
+        "run",
+        "E2",
+        "--episodes",
+        "20",
+        "--eval-every",
+        "10",
+        "--seeds",
+        "2024",
+        "--out",
+        "demo_e2"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "OMP_NUM_THREADS": "1"
+      }
+    }
+  ]
+}

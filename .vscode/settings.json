@@ -1,0 +1,9 @@
+{
+  "python.defaultInterpreterPath": "C:\\Users\\10078\\anaconda3\\python.exe",
+  "python.terminal.activateEnvironment": false,
+  "files.encoding": "utf8",
+  "terminal.integrated.env.windows": {
+    "PYTHONIOENCODING": "utf-8",
+    "OMP_NUM_THREADS": "1"
+  }
+}
