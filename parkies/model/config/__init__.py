@@ -16,19 +16,25 @@ class CampusConfig(ModelCfg, RLCfg, ProtocolCfg):
     """统一配置：三组参数的合并视图，`cfg.dt` 等旧写法保持不变。"""
 
     def __post_init__(self):
-        """__post_init__。
-        
-        """
+        """所有覆盖合并后，只从原始模板构造一次建筑参数与动作维度。"""
+        if not isinstance(self.n_buildings, (int, np.integer)) or self.n_buildings <= 0:
+            raise ValueError("n_buildings must be a positive integer")
+        if not isinstance(self.horizon, (int, np.integer)) or self.horizon <= 0:
+            raise ValueError("horizon must be a positive integer")
+        if not np.isfinite(self.dt) or self.dt <= 0:
+            raise ValueError("dt must be finite and positive")
+        for key in ("eta_ch", "eta_dis", "ev_eta_ch", "ev_eta_dis"):
+            if not 0 < getattr(self, key) <= 1:
+                raise ValueError(f"{key} must be in (0, 1]")
+        if self.ev_stochastic and not (0 <= self.ev_no_trip_prob <= 1
+                                      and 0 <= self.ev_early_return_prob <= 1 - self.ev_no_trip_prob):
+            raise ValueError("Invalid EV trip probabilities")
+
         def _resize_array(x, n, name):
             arr = np.array(x, dtype=float).reshape(-1)
-            if arr.size == n:
-                return arr
-            if arr.size == 1:
-                return np.full(n, float(arr[0]), dtype=float)
-            if arr.size < n:
-                reps = int(np.ceil(n / arr.size))
-                return np.tile(arr, reps)[:n].astype(float)
-            return arr[:n].astype(float)
+            if not arr.size or not np.isfinite(arr).all():
+                raise ValueError(f"{name} must be a non-empty finite template")
+            return np.resize(arr, n)
 
         self.hvac_p_max = _resize_array(self.hvac_p_max, self.n_buildings, "hvac_p_max")
         self.temp_init = _resize_array(self.temp_init, self.n_buildings, "temp_init")
@@ -51,9 +57,7 @@ class CampusConfig(ModelCfg, RLCfg, ProtocolCfg):
             # experiments can set ev_enabled=True and reuse the same environment.
             self.ev_types = ()
         elif len(getattr(self, "ev_types", ()) or ()) == 0:
-            # ``make_cfg`` applies structural overrides after the dataclass has
-            # already executed once.  If P0 cleared ev_types first, restore the
-            # declared heterogeneous fleet when an EV stage re-enables it.
+            # 启用 EV 时，空配置使用默认异构车队。
             self.ev_types = _default_ev_types
         _nev = len(getattr(self, "ev_types", ()) or ())
         _has_ev = bool(getattr(self, "ev_enabled", False)) and _nev > 0

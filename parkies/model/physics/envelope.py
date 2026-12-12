@@ -15,61 +15,6 @@ from parkies.model.resources import bes as _bes, ev as _ev
 from parkies.model.resources import hvac as _hvac
 
 
-def _arr(x, dtype=float) -> np.ndarray:
-    try:
-        return np.asarray(x, dtype=dtype).reshape(-1)
-    except Exception:
-        return np.zeros(0, dtype=dtype)
-
-
-def _ev_must_charge_conservative(env, t: int, n: int) -> np.ndarray:
-    """Conservative fallback for the per-type EV must-charge power.
-
-    P1-13：调用链异常时**不能**静默返回全零——全零等于告诉协调器"EV 没有服务
-    压力"，V2G 放电会被放开，直接威胁 EV 离站服务。这里优先用 EVController.state
-    的 urgent_deficit 逐车型重算；状态不可用时用 env.ev.soc_ref 与 env.soc_ev 的
-    缺口估算；只有取不到车型数（n<=0）时才返回全零。
-    """
-    try:
-        n = int(max(0, int(n)))
-    except Exception:
-        return np.zeros(0, dtype=float)
-    if n <= 0:
-        return np.zeros(0, dtype=float)
-    try:
-        denom = max(float(getattr(env.ev, "eta_ch", 1.0)) * float(env.cfg.dt), 1e-6)
-    except Exception:
-        denom = 1e-6
-    # 1) 控制器状态重算（urgent_deficit 即必须充电的紧急缺口）
-    try:
-        out = np.zeros(n, dtype=float)
-        for i in range(n):
-            st = env.ev_ctrl.state(env, t, i)
-            if not bool(getattr(st, "available", False)):
-                continue
-            deficit = max(0.0, float(getattr(st, "urgent_deficit", 0.0)))
-            out[i] = min(float(getattr(st, "p_ch", 0.0)), deficit / denom)
-        return out
-    except Exception:
-        note_failure(env, "ev_must_charge_types")
-    # 2) SOC 缺口估算（与控制器同口径）
-    try:
-        out = np.zeros(n, dtype=float)
-        soc_ref = np.asarray(getattr(env.ev, "soc_ref", []), dtype=float).reshape(-1)
-        soc_ev = np.asarray(getattr(env, "soc_ev", []), dtype=float).reshape(-1)
-        p_ch_max = np.asarray(getattr(env.ev, "ch_max", []), dtype=float).reshape(-1)
-        for i in range(min(n, soc_ref.size, soc_ev.size)):
-            need = max(0.0, float(soc_ref[i]) - float(soc_ev[i]))
-            p = need / denom
-            if i < p_ch_max.size:
-                p = min(float(p_ch_max[i]), p)
-            out[i] = max(0.0, p)
-        return out
-    except Exception:
-        # 最后兜底：不得抛异常。
-        return np.zeros(n, dtype=float)
-
-
 @dataclass
 class GESEnvelope:
     # HVAC virtual storage
@@ -174,13 +119,7 @@ class GeneralizedStorageEnvelope:
         bank = np.zeros(n, dtype=float)
         soc = np.zeros(n, dtype=float)
         cap = np.ones(n, dtype=float)
-        try:
-            must_raw = _ev._ev_must_charge_power_by_type(env, t)
-        except Exception:
-            # P1-13：静默归零会让协调器误判"没有服务压力"从而放开 V2G，
-            # 故必须保守兜底：用控制器状态逐车型重算必须充电功率。
-            must_raw = _ev_must_charge_conservative(env, t, n)
-        must_raw = np.resize(_arr(must_raw), n) if n else np.zeros(0, dtype=float)
+        drive = env.ev_drive_by_type[:, t]
         ren_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
 
         for i, st in enumerate(states):
@@ -205,10 +144,10 @@ class GeneralizedStorageEnvelope:
             margin[i] = max(0.0, float(st.v2g_margin))
             if not st.available:
                 continue
-            room = max((st.soc_max - st.soc) / max(float(env.ev.eta_ch) * float(cfg.dt), 1e-6), 0.0)
-            must[i] = min(float(must_raw[i]), st.p_ch, room)
-            flex_ch[i] = max(0.0, min(st.p_ch, room) - must[i])
-            dis[i] = min(st.p_dis, max(st.v2g_margin, 0.0) * float(env.ev.eta_dis) / max(float(cfg.dt), 1e-6))
+            ch_limit, dis_limit = env.ev.power_limits(i, st.soc, drive[i], cfg.dt)
+            must[i] = min(st.required_kw(env.ev.eta_ch, cfg.dt, st.urgent_deficit), ch_limit)
+            flex_ch[i] = ch_limit - must[i]
+            dis[i] = min(dis_limit, st.v2g_margin * env.ev.eta_dis / cfg.dt)
             if hasattr(env.ev_ctrl, "bidirectional_potential_state"):
                 potential[i] = env.ev_ctrl.bidirectional_potential_state(st, ren_score, cvalue[i])
             else:
@@ -313,14 +252,11 @@ class GeneralizedStorageEnvelope:
                                               max(float(cfg.eta_ch) * float(cfg.dt), 1e-6), 0.0))
         bes_dis_phys = min(float(cfg.bes_p_max), max((float(env.soc) - float(cfg.bes_soc_min)) *
                                                      float(cfg.eta_dis) / max(float(cfg.dt), 1e-6), 0.0))
-        if bool(cfg.bes_recoverability_guard):
-            try:
-                floor, _, _ = _bes._bes_recoverability_limits(env, t)
-                margin_rec = float(cfg.bes_peak_support_margin) * float(cfg.ges_bes_recover_margin_frac)
-                bes_dis_rec = max(0.0, (float(env.soc) - float(floor) - margin_rec) * float(cfg.eta_dis) / max(float(cfg.dt), 1e-6))
-                bes_dis = min(bes_dis_phys, bes_dis_rec)
-            except Exception:
-                bes_dis = bes_dis_phys
+        if cfg.bes_recoverability_guard:
+            floor, _, _ = _bes._bes_recoverability_limits(env, t)
+            reserve = cfg.bes_peak_support_margin * cfg.ges_bes_recover_margin_frac
+            bes_dis_rec = max(0., (env.soc - floor - reserve) * cfg.eta_dis / cfg.dt)
+            bes_dis = min(bes_dis_phys, bes_dis_rec)
         else:
             # Raw-baseline protocol: keep hard SOC physics only.  Terminal
             # recovery remains an evaluation metric/penalty, not a hidden action

@@ -11,7 +11,9 @@ from parkies.framework.evaluate import compute_metrics, rollout_agent
 from parkies.framework.io import _metric_value
 from parkies.framework.setup import make_env
 from parkies.metrics.schema import FeasibilityThresholds
-from parkies.core.diagnostics import note_failure
+from parkies.core.numeric import to_float_or_none
+from parkies.metrics.compute.constraints import feasibility_flags
+from parkies.metrics.compute.safety import violation_fom
 
 def save_checkpoint(agent: Any, path: Path, episode: int,
                     metrics: Dict[str, Any]) -> None:
@@ -69,35 +71,14 @@ def checkpoint_feasibility_metrics(
                 for k in ("CheckpointComfortSuccess", "CheckpointEVSuccess",
                           "CheckpointBESSuccess", "CheckpointCarbonSuccess",
                           "CheckpointOverallFeasible", "CheckpointViolationFOM")}
-    cv = _metric_value(metrics, "ComfortViolation", default=0.0)
-    ev_gap = _metric_value(metrics, "EV_TerminalGap", default=0.0)
-    bes_dev = _metric_value(metrics, "BES_FinalSOCDev", default=0.0)
-    carbon_excess = _metric_value(metrics, "CarbonExcess", default=0.0)
-    quota = _metric_value(metrics, "CarbonQuota", default=0.0)
-
-    comfort_ok = 1.0 if cv <= th.comfort_violation else 0.0
-    ev_ok = 1.0 if ev_gap <= th.ev_terminal_gap else 0.0
-    # BES 终端恢复容差：场景级容差（行内 BESRecoveryTolerance）优先于全局阈值，
-    # 与指标层 feasibility_flags 保持同一口径。
-    bes_tol = _metric_value(metrics, "BESRecoveryTolerance", default=0.0)
-    bes_tol = bes_tol if bes_tol > 0.0 else th.bes_final_soc_dev
-    bes_ok = 1.0 if bes_dev <= bes_tol else 0.0
-    carbon_ok = 1.0 if (quota <= 0.0 or carbon_excess <= th.carbon_excess) else 0.0
-    overall = float(comfort_ok * ev_ok * bes_ok * carbon_ok)
-
-    violation_fom = (
-        max(0.0, cv - th.comfort_violation) / max(th.cv_scale, 1e-9)
-        + max(0.0, ev_gap - th.ev_terminal_gap) / max(th.ev_scale, 1e-9)
-        + max(0.0, bes_dev - bes_tol) / max(th.bes_scale, 1e-9)
-        + max(0.0, carbon_excess - th.carbon_excess) / max(th.carbon_scale, 1e-9)
-    )
+    flags = feasibility_flags(metrics, th)
     return dict(
-        CheckpointComfortSuccess=comfort_ok,
-        CheckpointEVSuccess=ev_ok,
-        CheckpointBESSuccess=bes_ok,
-        CheckpointCarbonSuccess=carbon_ok,
-        CheckpointOverallFeasible=overall,
-        CheckpointViolationFOM=violation_fom,
+        CheckpointComfortSuccess=flags["ComfortSuccess"],
+        CheckpointEVSuccess=flags["EVSuccess"],
+        CheckpointBESSuccess=flags["BESSuccess"],
+        CheckpointCarbonSuccess=flags["CarbonSuccess"] if flags["CarbonApplicable"] else 1.0,
+        CheckpointOverallFeasible=flags["OverallFeasible"],
+        CheckpointViolationFOM=violation_fom(metrics, th),
     )
 
 def feasibility_first_checkpoint_score(metrics: Dict[str, Any],
@@ -177,13 +158,8 @@ def validate_agent_v72(agent: Any, seed: int, lyapunov_enabled: bool,
     keys = sorted(set().union(*(v.keys() for v in vals)))
     out: Dict[str, Any] = {}
     for k in keys:
-        nums = []
-        for v in vals:
-            try:
-                nums.append(float(v[k]))
-            except Exception:
-                note_failure(None, "framework.checkpoint.validate_agent_v72")
-                pass
+        nums = [x for row in vals if (x := to_float_or_none(row.get(k))) is not None
+                and np.isfinite(x)]
         if nums:
             out[k] = round(float(np.mean(nums)), 6)
     out["v72_score"] = v72_validation_score(out)

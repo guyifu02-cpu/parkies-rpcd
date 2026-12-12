@@ -279,6 +279,9 @@ def compute_paper_metrics(
             _bes_tol = 0.0
     if _bes_tol > 0.0:
         out["BESRecoveryTolerance"] = _bes_tol
+    # 逐时累加与配额相减可能残留几个 ULP。只消除浮点舍入误差，保留真实超额。
+    if abs(out["CarbonExcess"]) <= 8 * math.ulp(float(out["CarbonQuota"])):
+        out["CarbonExcess"] = 0.0
     out.update(feasibility_flags(out, thresholds))
     # A separate scalar for sorting/diagnostic only; not a paper claim.
     out["PaperScore"] = (

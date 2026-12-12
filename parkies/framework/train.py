@@ -72,10 +72,11 @@ class _TrainingRun:
         self.lyapunov_enabled = lyapunov_enabled
         self.ly_safety_layer = ly_safety_layer
         self.cfg_overrides = cfg_overrides
-        self.best_path = ckpt_dir / f"best_{label}_s{seed}.pth"
-        self.best_same_seed_path = ckpt_dir / f"best_same_seed_{label}_s{seed}.pth"
-        self.best_validation_path = ckpt_dir / f"best_validation_{label}_s{seed}.pth"
-        self.last_path = ckpt_dir / f"last_{label}_s{seed}.pth"
+        label_key = f"{label}_{method}" if label != method else label
+        self.best_path = ckpt_dir / f"best_{label_key}_s{seed}.pth"
+        self.best_same_seed_path = ckpt_dir / f"best_same_seed_{label_key}_s{seed}.pth"
+        self.best_validation_path = ckpt_dir / f"best_validation_{label_key}_s{seed}.pth"
+        self.last_path = ckpt_dir / f"last_{label_key}_s{seed}.pth"
         self.best_score = float("inf")
         self.best_same_seed_score = float("inf")
         self.best_validation_score = float("inf")

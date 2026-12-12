@@ -29,11 +29,11 @@ def to_float(x: Any, default: float = 0.0) -> float:
         if isinstance(x, np.ndarray):
             if x.size == 0:
                 return float(default)
-            return float(np.asarray(x).reshape(-1)[0])
+            x = np.asarray(x).reshape(-1)[0]
         if isinstance(x, (list, tuple)):
             if not x:
                 return float(default)
-            return float(x[0])
+            x = x[0]
         if x is None:
             return float(default)
         y = float(x)
@@ -81,7 +81,7 @@ def row_num(row: Mapping[str, Any], *keys: str, default: float = 0.0,
         if v is None:
             continue
         if strict:
-            if v == "":  # 空串视为缺失（与旧 first_num 一致）
+            if isinstance(v, str) and v == "":  # 空串视为缺失（与旧 first_num 一致）
                 continue
             try:
                 y = float(v)
@@ -159,3 +159,8 @@ def profiles(env):
     wt = np.asarray(getattr(env, "wt_power", np.zeros_like(pv)), dtype=float)
     n = min(len(pv), len(wt), len(base_sum))
     return pv[:n], wt[:n], base_sum[:n]
+
+def finite_mean(values, default: float = 0.0) -> float:
+    """Mean over finite scalars only."""
+    valid = [v for x in values if math.isfinite(v := to_float(x, np.nan))]
+    return float(np.mean(valid)) if valid else float(default)

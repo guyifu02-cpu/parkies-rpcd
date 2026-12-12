@@ -19,22 +19,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping
 
-from parkies.core.diagnostics import note_failure
-
-
-def _num(row: Mapping[str, Any], *keys: str, default: float = 0.0) -> float:
-    """按顺序取第一个存在且可解析的键（历史别名兼容）。"""
-    for k in keys:
-        v = row.get(k)
-        if v is None or v == "":
-            continue
-        try:
-            return float(v)
-        except (TypeError, ValueError):
-            continue
-    return float(default)
+from parkies.core.numeric import first_num as _num
 
 
 @dataclass(frozen=True)

@@ -3,16 +3,16 @@
 
 用法
 ----
-    python tools/regression.py capture                 # 写入 tests/golden/baseline.json
+    python tools/regression.py capture                 # 写入 tests/golden/dispatch_v2.json
     python tools/regression.py verify                  # 重跑并与基线比对
     python tools/regression.py verify --only env_dims  # 只比对部分探针
 
 设计约定
 --------
-* 全部探针固定种子、不依赖时间。训练探针只跑 3 回合（此时仍处于随机预热期），
+* 全部探针固定种子、不依赖时间。训练探针跑 8 回合，覆盖预热及实际更新，
   目的是验证「训练 → 评估 → 检查点 → 指标」整条链路，而不是学习效果。
 * 只写 `.regression_scratch/`，不触碰 demo_* 与外部结果树。
-* verify 只报告差异、不抛异常；差异是否可接受由调用者按阶段判断。
+* verify 遇到差异或缺失探针会返回非零。--historical 可对照旧版数据。
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ if str(ROOT) not in sys.path:
 import numpy as np  # noqa: E402
 
 SCRATCH = ROOT / ".regression_scratch"
-GOLDEN = ROOT / "tests" / "golden" / "baseline.json"
+GOLDEN = ROOT / "tests" / "golden" / "dispatch_v2.json"
 
 # 时间与路径类字段每次运行都会变，不参与比对
 # （在线决策耗时是 perf_counter 实测值，天然有抖动）
@@ -69,6 +69,9 @@ def _clean(metrics: dict) -> dict:
         elif isinstance(v, (float, np.floating)):
             f = float(v)
             out[k] = None if (math.isnan(f) or math.isinf(f)) else round(f, 6)
+        elif k == "checkpoint" and v:
+            # 路径依赖检出位置，仍然校验算法、种子和文件名。
+            out[k] = Path(v).name
         elif isinstance(v, str):
             out[k] = v
     return out
@@ -168,6 +171,9 @@ def _digest(m: dict) -> str:
             items.append(f"{k}={int(v)}")
         elif isinstance(v, (int, float, np.integer, np.floating)):
             items.append(f"{k}={float(v):.6g}")
+        elif k == "checkpoint" and v:
+            # 路径依赖检出位置，仍然校验算法、种子和文件名。
+            out[k] = Path(v).name
         elif isinstance(v, str):
             items.append(f"{k}={v}")
     return hashlib.sha1("|".join(items).encode("utf-8")).hexdigest()[:16]
@@ -294,7 +300,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="重构回归基线工具")
     ap.add_argument("mode", choices=["capture", "verify"])
     ap.add_argument("--only", default="", help="逗号分隔的探针名；留空表示全部")
+    ap.add_argument("--historical", action="store_true", help="仅用于对照重构前的 baseline.json")
     args = ap.parse_args()
+    if args.historical and args.mode == "capture":
+        ap.error("历史基线只读")
+    target = GOLDEN.with_name("baseline.json") if args.historical else GOLDEN
 
     names = [n for n in args.only.split(",") if n] or list(PROBES)
     unknown = [n for n in names if n not in PROBES]
@@ -305,23 +315,24 @@ def main() -> int:
     current = _run(names)
 
     if args.mode == "capture":
-        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
-        existing = json.loads(GOLDEN.read_text(encoding="utf-8")) if GOLDEN.exists() else {}
+        target.parent.mkdir(parents=True, exist_ok=True)
+        existing = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
         existing.update(current)
-        GOLDEN.write_text(json.dumps(existing, ensure_ascii=False, indent=2, sort_keys=True),
+        target.write_text(json.dumps(existing, ensure_ascii=False, indent=2, sort_keys=True),
                           encoding="utf-8")
-        print(f"[regression] 已写入 {GOLDEN.relative_to(ROOT)}（探针: {names}）")
+        print(f"[regression] 已写入 {target.relative_to(ROOT)}（探针: {names}）")
         return 0
 
-    if not GOLDEN.exists():
-        print(f"[regression] 缺少基线 {GOLDEN.relative_to(ROOT)}，请先运行 capture")
+    if not target.exists():
+        print(f"[regression] 缺少基线 {target.relative_to(ROOT)}，请先运行 capture")
         return 2
-    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    golden = json.loads(target.read_text(encoding="utf-8"))
 
     total = 0
     for name in names:
         if name not in golden:
-            print(f"[{name}] 基线中不存在，跳过")
+            print(f"[{name}] 基线中不存在")
+            total += 1
             continue
         diffs = _diff(name, golden[name], current[name])
         if not diffs:
@@ -334,7 +345,7 @@ def main() -> int:
                 print(f"    ... 另有 {len(diffs) - 60} 处")
         total += len(diffs)
     print(f"[regression] 合计差异 {total} 处")
-    return 0
+    return int(total != 0)
 
 
 if __name__ == "__main__":

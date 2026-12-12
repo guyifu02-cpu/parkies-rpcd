@@ -10,8 +10,7 @@ from dataclasses import dataclass
 class RLCfg:
     """强化学习与约束控制参数（队列、奖励、协调、算法超参）。"""
 
-    # Raw DRL baselines share the same aggregate
-    # 6D interface but bypass the proposed marginal coordinator.
+    # 普通 DRL 基线使用直接物理动作，跳过边际协调器。
 
     baseline_drop_queue_state: bool = True
 
@@ -192,28 +191,6 @@ class RLCfg:
     # /P0.1: unified envelope + score-based coordinator.  Q_C now directly
     # changes HVAC/BES allocation rather than only appearing in reward drift.
     ges_envelope_respect_esoc_target: bool = True
-
-    coord_ev_charge_score_gain: float = 0.60
-
-    coord_ev_discharge_score_gain: float = 0.80
-
-    coord_ev_v2g_potential_gain: float = 0.30
-
-    coord_ev_deadline_discharge_penalty: float = 0.90
-
-    coord_ev_high_carbon_charge_penalty: float = 0.70
-
-    coord_queue_driven_release_enabled: bool = True
-
-    coord_release_score_thr: float = 0.55
-
-    coord_qc_release_gain: float = 0.10
-
-    coord_queue_release_frac: float = 0.08
-
-    coord_queue_release_cap_kw: float = 160.0
-
-    coord_charge_score_thr: float = 0.25
 
     mv_energy_balance_gain: float = 0.55
 

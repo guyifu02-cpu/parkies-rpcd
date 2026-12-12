@@ -417,11 +417,14 @@ class DDPGAgent(SafeBCMixin, AgentBase):
         return self.last_update_info
 
     def _state_dict(self) -> Dict[str, Any]:
-        return {"actor": self.actor.state_dict(), "critic": self.critic.state_dict()}
+        return {"actor": self.actor.state_dict(), "critic": self.critic.state_dict(),
+                "actor_t": self.actor_t.state_dict(), "critic_t": self.critic_t.state_dict()}
 
     def _load_state_dict(self, state: Dict[str, Any]) -> None:
         self.actor.load_state_dict(state["actor"])
         self.critic.load_state_dict(state["critic"])
+        self.actor_t.load_state_dict(state.get("actor_t", state["actor"]))
+        self.critic_t.load_state_dict(state.get("critic_t", state["critic"]))
 
 
 # ---------------------------------------------------------------------------

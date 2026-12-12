@@ -11,7 +11,11 @@ import numpy as np
 
 from parkies.core.numeric import vec_str
 from parkies.metrics.compute import PAPER_CORE_KEYS
-from parkies.core.diagnostics import note_failure
+from parkies.core.numeric import finite_mean, first_num as _metric_value, parse_floats
+
+# 兼容历史脚本导入的名称。
+_safe_mean = finite_mean
+_parse_float_list = parse_floats
 
 
 METRIC_KEYS = list(dict.fromkeys(
@@ -129,50 +133,12 @@ def summarize_mean_std(rows: Sequence[Dict[str, Any]], group_key: str = "method"
     for g, rs in groups.items():
         item: Dict[str, Any] = {group_key: g, "n": len(rs)}
         for k in METRIC_KEYS:
-            vals = []
-            for r in rs:
-                try:
-                    vals.append(float(r[k]))
-                except Exception:
-                    note_failure(None, "framework.io.summarize_mean_std")
-                    pass
+            vals = [v for r in rs if np.isfinite(v := _metric_value(r, k, default=np.nan))]
             if vals:
                 item[f"{k}_mean"] = round(float(np.mean(vals)), 4)
                 item[f"{k}_std"] = round(float(np.std(vals, ddof=1)), 4) if len(vals) > 1 else 0.0
         out.append(item)
     return out
 
-def _parse_float_list(x: Any) -> List[float]:
-    if x is None:
-        return []
-    if isinstance(x, (list, tuple, np.ndarray)):
-        return [float(v) for v in x]
-    try:
-        return [float(v) for v in str(x).split(",") if str(v).strip() != ""]
-    except Exception:
-        return []
 
-def _vec_str(values: Any, ndigits: int = 8) -> str:
-    """Stable vector string for raw/action diagnostics.
-
-    唯一实现是 core.numeric.vec_str；这里只做转发，保留名字是为了
-    framework/evaluate.py 与 framework/train.py 的既有调用。
-    """
-    return vec_str(values, ndigits=ndigits)
-
-def _safe_mean(vals: Sequence[float]) -> float:
-    vals = [float(v) for v in vals if np.isfinite(float(v))]
-    return float(np.mean(vals)) if vals else 0.0
-
-def _metric_value(metrics: Dict[str, Any], *keys: str, default: float = 0.0) -> float:
-    """Read a metric from mixed CamelCase/lower-case dictionaries."""
-    for k in keys:
-        if k in metrics:
-            try:
-                v = float(metrics.get(k))
-                if np.isfinite(v):
-                    return v
-            except Exception:
-                note_failure(None, "framework.io._metric_value")
-                pass
-    return float(default)
+_vec_str = vec_str

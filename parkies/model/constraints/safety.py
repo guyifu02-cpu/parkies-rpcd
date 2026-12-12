@@ -9,7 +9,7 @@
 import numpy as np
 from parkies.core.numeric import vec_str
 from parkies.model.coordination import marginal as _coord
-from parkies.model.resources import ev as _ev, hvac as _hvac
+from parkies.model.resources import ev as _ev, hvac as _hvac, bes as _bes
 
 
 
@@ -17,6 +17,7 @@ from parkies.model.resources import ev as _ev, hvac as _hvac
 # 并入自 safety_projection.py
 # ==========================================================================
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence
 from parkies.core.diagnostics import failure_counts, note_failure
@@ -50,9 +51,7 @@ class UnifiedGSAOM:
     The public methods are named as in the thesis/paper:
         project_ev(), project_bes(), project_hvac(), project_carbon().
 
-    Each method delegates to the environment's implementation to preserve the
-    validated control behavior.  This avoids having Phase2A/2B/2C development
-    names appear in the final control chain.
+    The environment supplies state. Resource modules supply physical limits.
     """
 
     def __init__(self, env: Any):
@@ -75,12 +74,13 @@ class UnifiedGSAOM:
 
     def project_carbon(self, t: int, base_load: float, hvac_power, pv: float, wt: float,
                        bes_charge_kw: float, bes_discharge_kw: float, ev_actions,
-                       *, bes_required_now: float = 0.0, price: float = 0.0, mu: float = 0.5):
+                       *, bes_required_now: float = 0.0, price: float = 0.0, mu: float = 0.5,
+                       subsidy: float = 0.):
         return project_carbon(self.env, 
             t, base_load, hvac_power, pv, wt, bes_charge_kw, bes_discharge_kw, ev_actions,
             bes_required_now=bes_required_now,
             price=price,
-            mu=mu,
+            mu=mu, subsidy=subsidy,
         )
 
     @staticmethod
@@ -119,12 +119,22 @@ class UnifiedGSAOM:
 
 
 def _record_guard_failure(env, name: str) -> None:
-    """记录安全守卫的降级次数（不改变控制行为，只让静默失效变得可观测）。
+    """记录安全守卫失败，调用方负责中止未经验证的调度步。
 
     统一走 parkies.core.diagnostics.note_failure：全库只有一套降级计数器，
     安全守卫用 "gsaom." 前缀区分，其余模块用各自的模块名。
     """
     note_failure(env, "gsaom." + name)
+
+
+@contextmanager
+def guard_step(env, name):
+    """Reject this simulation step before committing any device state."""
+    try:
+        yield
+    except Exception as exc:
+        _record_guard_failure(env, name)
+        raise RuntimeError(f"GSAOM {name} failed at t={env.t}: {exc}") from exc
 
 
 def gsaom_failure_counts(env) -> dict:
@@ -175,12 +185,9 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
         "EVGuardActionAfterByType": env._diag_vec_str(np.zeros(n)),
     }
     actions = [float(x) for x in list(ev_actions)]
-    if len(actions) < n:
-        actions += [0.0] * (n - len(actions))
-    actions = actions[:n]
-    active = bool(cfg.gsaom_enabled) and bool(cfg.gsaom_ev_guard_enabled)
-    if bool(cfg.gsaom_apply_to_lyapunov_only):
-        active = active and bool(cfg.lyapunov_enabled)
+    if len(actions) != n or not np.isfinite(actions).all():
+        raise ValueError("Invalid EV actions for this fleet")
+    active = env._gsaom_is_active() and cfg.gsaom_ev_guard_enabled
     if not active or n <= 0:
         return actions, diag
 
@@ -197,43 +204,25 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
         states = env.ev_ctrl.all_states(env, int(t))
     except Exception:
         _record_guard_failure(env, "ev_states")
-        states = []
+        raise
     for i in range(n):
         try:
-            if i >= len(states):
-                continue
             st = states[i]
             if not bool(getattr(st, "available", False)):
                 actions[i] = 0.0
                 continue
             dep = _ev._ev_next_departure_slot(env, i, int(t))
             if dep is None:
-                continue
+                raise ValueError("available vehicle has no departure")
             dep_by[i] = float(dep)
             p_ch = max(float(getattr(st, "p_ch", 0.0)), 1e-9)
             p_dis = max(float(getattr(st, "p_dis", 0.0)), 1e-9)
             target = float(getattr(st, "target", getattr(st, "soc_ref", 0.0)))
             soc0 = float(getattr(st, "soc", 0.0))
-            # Energy consumed from the current step through the next
-            # departure check.  This matches EVFleet.step(), which subtracts
-            # drive energy before departure gap accounting at each slot.
-            if hasattr(env, "ev_drive_by_type"):
-                drive_to_dep = float(np.sum(env.ev_drive_by_type[i, int(t):int(dep)+1]))
-            elif hasattr(env, "ev_drive"):
-                cap = max(float(getattr(st, "cap", 1.0)), 1.0)
-                drive_to_dep = float(np.sum(env.ev_drive[int(t):int(dep)+1])) * cap / max(float(getattr(env.ev, "total_cap", cap)), 1.0)
-            else:
-                drive_to_dep = 0.0
-            future_slots = 0.0
-            if hasattr(env, "ev_avail"):
-                for k in range(int(t) + 1, int(dep) + 1):
-                    if bool(env.ev_avail[i, k]):
-                        future_slots += 1.0
-            else:
-                future_slots = max(0.0, float(dep - int(t)))
-            future_charge_e = p_ch * eta_ch * future_slots * dt
-            required_e = max(0.0, target + drive_to_dep + margin_kwh - soc0 - future_charge_e)
-            required_kw = min(p_ch, required_e / max(eta_ch * dt, 1e-9))
+            # target includes all outstanding driving up to departure once.
+            future_charge_e = st.current_window_recover
+            margin_e = soc0 + future_charge_e - target - margin_kwh
+            required_kw = st.required_kw(eta_ch, dt, -margin_e)
             req_kw_by[i] = float(required_kw)
             a0 = float(actions[i])
             if required_kw > float(cfg.gsaom_ev_guard_eps_kw):
@@ -251,7 +240,6 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
 
             # If there is no required current charge, still cap V2G so the
             # EV can recover before the next departure after the discharge.
-            margin_e = soc0 + future_charge_e - drive_to_dep - target - margin_kwh
             margin_by[i] = float(margin_e)
             if a0 < 0.0:
                 max_dis_kw = max(0.0, margin_e) * eta_dis / max(dt, 1e-9)
@@ -263,8 +251,8 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
                     diag["EVGuardDischargeTrimKW"] += max(0.0, old_dis - new_dis)
                     trig_by[i] = 1.0
         except Exception:
-            _record_guard_failure(env, "ev_per_type")
-            continue
+            _record_guard_failure(env, f"ev_per_type.{i}")
+            raise
     diag["GSAOMEVGuardActive"] = 1
     diag["GSAOMEVGuardTriggered"] = 1 if float(np.sum(trig_by)) > 0 else 0
     diag["EVGuardRequiredChargeKWByType"] = env._diag_vec_str(req_kw_by)
@@ -277,6 +265,7 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
         env._gsaom_ev_required_charge_kw_by_type = np.asarray(req_kw_by, dtype=float).copy()
     except Exception:
         _record_guard_failure(env, "ev_req_export")
+        raise
     return actions, diag
 
 
@@ -327,21 +316,8 @@ def project_bes(env, t: int, bc: float, bd: float):
     eta_dis = max(float(cfg.eta_dis), 1e-9)
     pmax = max(float(cfg.bes_p_max), 0.0)
     soc0 = float(getattr(env, "soc", 0.0))
-    ref = float(cfg.bes_soc_ref)
-    remaining = max(int(cfg.horizon) - int(t) - 1, 0)
-    future_charge = pmax * eta_ch * remaining * dt
-    future_discharge = pmax * remaining * dt / eta_dis
-    margin = max(float(cfg.gsaom_bes_guard_margin_kwh), 0.0)
-    # 终端恢复容差：终端 SOC 允许落在 [ref - band, ref + band] 内。
-    # band 同时吸收 GSAOM 守卫默认裕度与场景级恢复容差（bes_recovery_tolerance），
-    # 保证“机制允许的带”与“可行性判定用的带”是同一个带；
-    # 此前 margin > 0 时上下界反号，会被下面的 low > high 兜底静默吞掉。
-    band = margin + max(float(cfg.bes_recovery_tolerance or 0.0), 0.0)
-    low = max(float(cfg.bes_soc_min), ref - band - future_charge)
-    high = min(float(cfg.bes_soc_max), ref + band + future_discharge)
-    if low > high:
-        # In rare infeasible configurations, prioritize the physical range.
-        low = min(low, high)
+    low, high, future_charge, future_discharge = _bes.recovery_band(
+        cfg, t, cfg.gsaom_bes_guard_margin_kwh)
     soc_after0 = soc0 + eta_ch * bc0 * dt - bd0 * dt / eta_dis
     bc1, bd1 = bc0, bd0
     diag.update({
@@ -366,7 +342,6 @@ def project_bes(env, t: int, bc: float, bd: float):
             add_ch_kw = min(max(pmax - bc1, 0.0), deficit / max(eta_ch * dt, 1e-9))
             bc1 += add_ch_kw
             diag["BESGuardChargeAddKW"] += float(add_ch_kw)
-            diag["BESGuardRequiredChargeKW"] = float(add_ch_kw)
         diag["GSAOMBESGuardTriggered"] = 1
     # Too high: trim charge first, then add terminal discharge if allowed.
     elif soc_after0 > high + 1e-9:
@@ -407,11 +382,14 @@ def project_bes(env, t: int, bc: float, bd: float):
     diag["BESGuardSocAfterAfter"] = float(soc_after1)
     # Required charge protected from carbon trimming is charge added or kept
     # to satisfy the lower recoverable band.
-    req_protect = max(float(diag.get("BESGuardRequiredChargeKW", 0.0)), 0.0)
+    # 即使协调器已经提供了部分或全部必需充电量，碳守卫也必须保护它。
+    req_protect = min(bc1, max(0., (low - soc0) / (eta_ch * dt)))
+    diag["BESGuardRequiredChargeKW"] = float(req_protect)
     try:
         env._gsaom_bes_required_charge_kw = float(max(req_protect, 0.0))
     except Exception:
         _record_guard_failure(env, "bes_required_export")
+        raise
     return bc1, bd1, diag
 
 
@@ -448,28 +426,8 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
     # but applied after GES coordination as the final HVAC GSAOM step.
     if bool(cfg.gsaom_hvac_guard_use_interior) and bool(hvac_enabled) and bool(comfort_on):
         try:
-            is_work_t = float(env.data["work"][int(t)])
-            near_work = (6 <= int(t) < 8)
-            tmin = np.asarray(cfg.temp_min_work if (is_work_t > 0.5 or near_work) else cfg.temp_min_off, dtype=float)
-            tmax = np.asarray(cfg.temp_max_work if (is_work_t > 0.5 or near_work) else cfg.temp_max_off, dtype=float)
-            span = np.maximum(tmax - tmin, 1e-6)
-            if float(cfg.thermal_chi) < 0:
-                esoc_b = (tmax - np.asarray(env.temp, dtype=float)) / span
-            else:
-                esoc_b = (np.asarray(env.temp, dtype=float) - tmin) / span
-            esoc_min = float(cfg.hvac_esoc_min_work if (is_work_t > 0.5 or near_work) else cfg.hvac_esoc_min_off)
-            esoc_max = float(cfg.hvac_esoc_max_work if (is_work_t > 0.5 or near_work) else cfg.hvac_esoc_max_off)
-            gain = float(cfg.gsaom_hvac_guard_interior_gain)
-            n_cl = int(cfg.n_clusters) if bool(getattr(env, "use_clusters", False)) else int(cfg.n_buildings)
-            for ci in range(n_cl):
-                mask = (env.cl == ci) if hasattr(env, "cl") else np.ones(len(hp1), dtype=bool)
-                if int(np.sum(mask)) == 0:
-                    continue
-                eavg = float(np.mean(esoc_b[mask]))
-                if eavg > esoc_max:
-                    hr1[mask] = np.minimum(hr1[mask], float(hvac_min) + gain * max(0.0, esoc_max - esoc_min))
-                elif eavg < esoc_min:
-                    hr1[mask] = np.maximum(hr1[mask], float(hvac_min) + gain)
+            hr1, esoc_b = _hvac.interior_ratio(
+                env, t, hr1, hvac_min, cfg.gsaom_hvac_guard_interior_gain, clip_esoc=True)
             hr1 = _hvac._project_hvac_physical_ratio(env, int(t), hr1, bool(hvac_enabled), bool(comfort_on), float(hvac_min))
             hp1 = hr1 * pmax
             diag["HVACGuardESOCMin"] = float(np.min(esoc_b)) if len(esoc_b) else 0.0
@@ -477,6 +435,7 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
             diag["HVACGuardESOCMean"] = float(np.mean(esoc_b)) if len(esoc_b) else 0.0
         except Exception:
             _record_guard_failure(env, "hvac_esoc_guard")
+            raise
     corr = float(np.sum(np.abs(hp1 - hp0)))
     diag["GSAOMHVACGuardActive"] = 1
     diag["GSAOMHVACGuardTriggered"] = 1 if corr > float(cfg.gsaom_hvac_guard_eps_kw) else 0
@@ -487,7 +446,7 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
 
 def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
                                 bc: float, bd: float, ev_actions: list[float],
-                                bes_required_now: float, price: float, mu: float):
+                                bes_required_now: float, price: float, mu: float, subsidy: float = 0.):
     """GSAOM.project_carbon: carbon remaining-budget projection.
 
     The existing marginal coordinator remains the economic allocator. This
@@ -513,9 +472,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
         "CarbonGuardMode": "inactive",
         "CarbonGuardPathStrict": 0,
     }
-    active = bool(cfg.gsaom_enabled) and bool(cfg.gsaom_carbon_guard_enabled)
-    if bool(cfg.gsaom_apply_to_lyapunov_only):
-        active = active and bool(cfg.lyapunov_enabled)
+    active = env._gsaom_is_active() and cfg.gsaom_carbon_guard_enabled
     if not active:
         return hp, float(bc), float(bd), list(ev_actions), diag
 
@@ -524,7 +481,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
         return hp, float(bc), float(bd), list(ev_actions), diag
 
     ev_actions = [float(x) for x in list(ev_actions)]
-    ch0, dis0 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
+    ch0, dis0 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
     grid0 = max(float(bs + float(np.sum(hp)) + float(bc) + float(np.sum(ch0)) - float(pv) - float(wt) - float(bd) - float(np.sum(dis0))), 0.0)
     mu_eff = max(float(mu), float(cfg.gsaom_carbon_guard_min_mu))
     em0 = mu_eff * grid0 * float(cfg.dt)
@@ -573,7 +530,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
             must = np.maximum(np.asarray(must, dtype=float), ev_req[:len(ev_actions)])
         except Exception:
             _record_guard_failure(env, "carbon_must_fallback")
-            must = np.asarray(must, dtype=float)
+            raise
         order = sorted(range(len(ev_actions)), key=lambda i: max(ch0[i] - (must[i] if i < len(must) else 0.0), 0.0), reverse=True)
         if bool(cfg.gsaom_carbon_trim_ev_first):
             for i in order:
@@ -593,7 +550,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
                 need_kw -= float(red)
     except Exception:
         _record_guard_failure(env, "carbon_ev_trim")
-        pass
+        raise
 
     # 2) Trim nonessential BES charge above terminal-recovery requirement.
     if need_kw > float(cfg.gsaom_carbon_guard_eps_kw) and bool(cfg.gsaom_carbon_trim_bes):
@@ -604,7 +561,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
             diag["CarbonGuardBESChargeTrimKW"] += float(red)
             need_kw -= float(red)
 
-    ch1, dis1 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
+    ch1, dis1 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
     grid1 = max(float(bs + float(np.sum(hp)) + float(bc) + float(np.sum(ch1)) - float(pv) - float(wt) - float(bd) - float(np.sum(dis1))), 0.0)
     em1 = mu_eff * grid1 * float(cfg.dt)
     diag["CarbonGuardPredEmissionAfter"] = float(em1)

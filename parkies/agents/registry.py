@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any, Callable, Dict, List, Optional
 
 _FACTORIES: Dict[str, Callable[..., Any]] = {}
@@ -41,7 +42,8 @@ def _ensure_loaded() -> None:
     if _loaded:
         return
     # 只在这里 import，避免模块级循环依赖
-    from parkies.agents import ddpg, sac_agent, td3_agent  # noqa: F401
+    for module in ("ddpg", "sac_agent", "td3_agent"):
+        import_module(f"parkies.agents.{module}")
 
     _loaded = True
 

@@ -222,7 +222,7 @@ class LyapunovQueues:
         # ==================== ③ EV 截止服务队列 ====================
         # [spec:ev_service] 口径 = measure_ev_service(departure_gap)；
         # 队列字段 ev_deadline；阈值字段 ev_terminal_gap。
-        _ev_states_post = env.ev_ctrl.all_states(env, t)
+        _ev_states_post = env.ev_ctrl.all_states(env, t, after_step=True)
         for i, st in enumerate(_ev_states_post):
             # 主队列：只有"剩余可恢复能力不足"时才上升。
             self.ev_deadline[i] = env.ev_ctrl.deadline_queue_next(self.ev_deadline[i], st)

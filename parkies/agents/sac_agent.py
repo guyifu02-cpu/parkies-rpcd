@@ -158,6 +158,7 @@ class SACAgent(AgentBase):
 
     def _state_dict(self) -> Dict[str, Any]:
         return {
+            "log_alpha": self.log_alpha.detach().clone(),
             "policy": self.policy.state_dict(),
             "q1": self.q1.state_dict(),
             "q2": self.q2.state_dict(),
@@ -166,6 +167,10 @@ class SACAgent(AgentBase):
         }
 
     def _load_state_dict(self, state: Dict[str, Any]) -> None:
+        if "log_alpha" in state:
+            # Preserve the optimizer's reference to this leaf tensor.
+            with torch.no_grad():
+                self.log_alpha.copy_(state["log_alpha"])
         self.policy.load_state_dict(state["policy"])
         self.q1.load_state_dict(state["q1"])
         self.q2.load_state_dict(state["q2"])

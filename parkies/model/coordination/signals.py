@@ -67,7 +67,10 @@ class RPCDSignals:
     @property
     def P(self) -> float:
         """电价归一化（高电价 → 更倾向放电）。"""
-        return float(self.discharge_score)
+        width = self.price_high - self.price_low
+        if width <= 1e-9:
+            return 0.5
+        return float(np.clip((self.price - self.price_low) / width, 0.0, 1.0))
 
     @property
     def mu_norm(self) -> float:
@@ -76,7 +79,7 @@ class RPCDSignals:
 
     @property
     def C(self) -> float:
-        """碳排放压力（含累计碳预算）。"""
+        """归一化碳因子。碳预算压力由队列 qC 提供。"""
         return self.mu_norm
 
     @property
@@ -88,16 +91,11 @@ class RPCDSignals:
         return max(0.0, float(self.mu_norm))
 
 
-
-
-
-
 def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
                hvac_load: float, renewable: float, grid_buy=None,
                ev_must_charge: float = 0.0) -> RPCDSignals:
     """构造 RPCD 电-碳-服务耦合信号（逐字自 CarbonLoadController.signal 迁出）。"""
     cfg = env.cfg
-    cfg = cfg
     d = getattr(env, "data", {})
     prices = d.get("price", np.array([price])) if isinstance(d, dict) else np.array([price])
     price_low = float(getattr(cfg, "carbon_price_low", quantile(prices, 0.35, price)))
@@ -119,7 +117,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     mu_low = float(mu_low_dyn if mu_low_cfg is None else mu_low_cfg)
     mu_high = float(mu_high_dyn if mu_high_cfg is None else mu_high_cfg)
 
-    # Renewable adequacy score ().  R in RPCD should mean whether
+    # Renewable adequacy score.  R in RPCD should mean whether
     # PV/WT is sufficient after the inflexible base load, neutral HVAC
     # requirement and EV must-charge pressure, not merely that PV/WT is high.
     # This avoids creating artificial grid peaks by charging EV/BES at hours
@@ -232,17 +230,13 @@ def components(signal_obj, qE: float = 0.0) -> RPCD4:
     """从已构造的 RPCD 信号中取出四个规范分量（不改数值）。"""
     if signal_obj is None:
         return RPCD4(R=0.0, P=0.0, C=0.5, D=float(min(max(qE, 0.0), 3.0)) / 3.0)
-    R = float(np.clip(float(getattr(signal_obj, "renewable_score", 0.0)), 0.0, 1.5))
-    P = float(np.clip(float(getattr(signal_obj, "discharge_score", 0.0)), 0.0, 1.5))
-    C = _mu_norm(getattr(signal_obj, "mu", 0.5),
-                 getattr(signal_obj, "mu_low", 0.45),
-                 getattr(signal_obj, "mu_high", 0.65))
+    R, P, C = signal_obj.R, signal_obj.P, signal_obj.C
     D = float(min(max(qE, 0.0), 3.0)) / 3.0
     return RPCD4(R=R, P=P, C=C, D=D)
 
 
 def normalize(signal_obj) -> dict:
-    """把 RPCD 信号规范成协调器直接可用的标量（逐字自 env._coord_signal 迁出）。"""
+    """兼容需要字典形式的调用方，分量定义统一取自 components。"""
 
     def g(name, default=0.0):
         return float(getattr(signal_obj, name, default)) if signal_obj is not None else float(default)
@@ -250,20 +244,15 @@ def normalize(signal_obj) -> dict:
     def b(name):
         return bool(getattr(signal_obj, name, False)) if signal_obj is not None else False
 
-    if signal_obj is None:
-        mu_norm = 0.5
-    else:
-        mu_norm = _mu_norm(getattr(signal_obj, "mu", 0.5),
-                           getattr(signal_obj, "mu_low", 0.45),
-                           getattr(signal_obj, "mu_high", 0.65))
+    rpcd = components(signal_obj, 0.0)
     return {
         "charge_score": g("charge_score"),
         "discharge_score": g("discharge_score"),
-        "renewable_score": g("renewable_score"),
-        "price_norm": float(np.clip(g("discharge_score"), 0.0, 1.5)),
-        "mu_norm": mu_norm,
-        "lowcarbon": max(0.0, 1.0 - mu_norm),
-        "highcarbon": max(0.0, mu_norm),
+        "renewable_score": rpcd.R,
+        "price_norm": rpcd.P,
+        "mu_norm": rpcd.C,
+        "lowcarbon": rpcd.lowcarbon,
+        "highcarbon": rpcd.highcarbon,
         "high_ren": b("high_renewable"),
         "low_carbon": b("low_carbon"),
         "high_carbon": b("high_carbon"),
@@ -313,15 +302,14 @@ def build_signals(env, signal, *, bs: float, hp, pv: float, wt: float, envlp) ->
     qE_arr = np.asarray(
         env.queues.ev_deadline, dtype=float).reshape(-1)
 
-    sig = env._coord_signal(signal)
     rpcd = components(signal, float(qp["qE"]))
 
     p_net0 = float(bs + np.sum(hp) + float(envlp.ev_must_ch_total) - pv - wt)
     cap_scale = max(float(cfg.grid_contract_cap), 1.0)
 
     return CoordSignals(
-        charge=float(sig["charge_score"]),
-        discharge=float(sig["discharge_score"]),
+        charge=float(signal.charge_score) if signal else 0.0,
+        discharge=float(signal.discharge_score) if signal else 0.0,
         renewable=rpcd.R,
         price=rpcd.P,
         mu_norm=rpcd.C,

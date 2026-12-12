@@ -1,30 +1,6 @@
-"""边际协调：候选动作收集 + 按边际价值分配。
-
-调用顺序固定为：
-    cand = CandidateCollector(cfg)
-    <各资源> .add_candidates(cand, ...)      # 只报"我有什么、值多少"
-    state = DispatchState(...)               # 预算与工作区
-    state = allocate(state, cand.items, ...)  # 全局排序 → 分配 → 充放互斥
-
-本模块里有三代协调器实现，由 phases.py 按配置开关分流：
-
-    marginal_algorithm   论文方法（边际价值广义储能协调器）
-                         条件：marginal_ges_coord_enabled 且 aggregate_resource_action
-                         默认 RPCD-LyDDPG 走这条
-    coordinate           队列感知软协调（早期实现）
-                         条件：上述条件不满足且 unified_ges_coord_enabled
-                         A1 实验的 H3_teacher_HVAC 走这条
-    physical_adapter     服务优先、电网感知的动作分配（更早的实现）
-                         条件：unified_ges_coord_enabled 为 False
-                         基线 ddpg/td3/sac 与 E6b 的 M0/M1 走这条
-
-phases.py 已先按 unified_ges_coord_enabled 门控：为 False 时它直接调
-physical_adapter，不会进入 coordinate，因此 coordinate 只需在
-marginal_algorithm 与自身主体之间分流。
-"""
+"""边际协调器与物理动作适配器。两者由 phases 按配置互斥选择。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
 
 from typing import Any, Dict, List, Optional
 
@@ -35,7 +11,6 @@ from parkies.model.resources import bes as _bes_res
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
 from parkies.model.coordination.signals import build_signals as _build_signals
-
 
 
 class CandidateCollector:
@@ -58,46 +33,22 @@ class CandidateCollector:
 # ======================================================================
 # 动作 → 功率换算（原 model/coordinator.py，已并入协调层）
 # ======================================================================
-def _estimate_ev_step_power_by_type(env, t: int, ev_actions, price: float, mu: float):
+def _estimate_ev_step_power_by_type(env, t: int, ev_actions, price: float, mu: float, subsidy: float = 0.0):
     """Estimate EV charge/discharge kW before EVFleet.step().
 
     Phase2A uses this estimate only for the carbon remaining-budget guard
     and diagnostics. The actual EV transition is still computed by
     EVFleet.step().
     """
-    ch = np.zeros(getattr(env.ev, "n_types", 0), dtype=float)
-    dis = np.zeros(getattr(env.ev, "n_types", 0), dtype=float)
-    try:
-        for i, typ in enumerate(env.ev.types):
-            if i >= len(ev_actions):
-                continue
-            a = float(ev_actions[i])
-            cur_soc = float(env.soc_ev[i])
-            cap = float(typ[1]) * float(typ[2])
-            if cur_soc < float(typ[7]) * cap + 0.05 and a < 0.0:
-                a = 0.0
-            if a >= 0.0:
-                ch[i] = min(abs(a) * float(typ[3]) * float(typ[1]), float(env.ev.ch_max[i]),
-                            max((float(typ[8]) * cap - cur_soc) / max(env.ev.eta_ch * env.cfg.dt, 1e-6), 0.0))
-            else:
-                ed_r = min(abs(a) * float(typ[4]) * float(typ[1]), float(env.ev.dis_max[i]),
-                           max((cur_soc - float(typ[7]) * cap) * env.ev.eta_dis / max(env.cfg.dt, 1e-6), 0.0))
-                try:
-                    w = env.ev.sigmoid(typ, float(price) - 0.38, cur_soc / max(cap, 1.0), float(mu))
-                except Exception:
-                    w = 1.0
-                dis[i] = ed_r * float(np.clip(w, 0.0, 1.0))
-    except Exception:
-        note_failure(env, "ev_step_power")
-    return ch, dis
+    drive = env.ev_drive_by_type[:, t] if hasattr(env, "ev_drive_by_type") else env.ev_drive[t]
+    return env.ev.preview(ev_actions, subsidy, price, drive, env.cfg.dt, mu, env.soc_ev)[3:]
 
 
 def allocate(candidates, *, env, cfg, envlp, ev_states, t, signal,
              hp, bc, bd, ev_actions, ch, dis, must, p_net, group_left, diag,
              renewable_score, qC_norm):
-    """按边际价值从高到低分配预算（自 env 逐字迁出）。
+    """按边际价值从高到低分配预算。
 
-    纯搬运：逻辑、顺序、门槛、互斥分支与迁移前完全一致；
     输入输出都通过参数显式传递，避免隐式访问 env 的可变状态。
     返回 (hp, bc, bd, ev_actions, p_net, group_left, diag)。
     """
@@ -169,360 +120,36 @@ def allocate(candidates, *, env, cfg, envlp, ev_states, t, signal,
 
 
 # ============================================================================
-# 第三代（当前）：边际价值广义储能协调器 —— 论文方法，默认 RPCD-LyDDPG 走这条
-# ============================================================================
-
-@dataclass
-class _EvCandidateContext:
-    """EV 逐类型候选打分所需的全部输入。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的候选构造段：把打分需要的
-    配置、广义储能包络、队列信号、动作预算与前瞻量收成一个不可变上下文，
-    供 :func:`_add_ev_candidates` 逐类型打分使用。
-    """
-
-    cfg: Any
-    env: Any
-    signal: Any
-    t: int
-    envlp: Any
-    ev_states: List[Any]
-    must: Any
-    intent: Dict[str, Any]
-    qE_arr: Any
-    qE_norm: float
-    qC_norm: float
-    mu_norm: float
-    lowcarbon: float
-    highcarbon: float
-    renewable_score: float
-    price_norm: float
-    surplus_signal: float
-    scarcity_signal: float
-    v2g_opp: float
-    future_v2g_opp: float
-    ev_recovery_debt: Any
-    ev_flex_budget: float
-    ev_v2g_budget: float
-    rt: float
-    future_eff_global: float
-    v2g_high_value_window: bool
-
-
-def _future_v2g_opportunity(env, cfg, t: int) -> float:
-    """V2G 未来机会前瞻分：近期是否存在高价/高碳的放电窗口。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"V2G 未来机会前瞻"段。
-    只用公开的外生曲线（电价与外部碳因子），因此不会偷看未来动作；
-    回答的是"近期是否有值得放电的窗口，EV 现在是否该多存一点可交易余量"。
-    返回 [0, 1] 的机会分；功能关闭或任何异常都返回 0.0。
-    """
-    if not bool(cfg.ev_v2g_trade_reserve_enabled):
-        return 0.0
-    try:
-        w = max(1, int(cfg.ev_v2g_lookahead_window))
-        j0 = min(int(t) + 1, int(cfg.horizon) - 1)
-        j1 = min(int(t) + 1 + w, int(cfg.horizon))
-        if j1 <= j0:
-            return 0.0
-        price_arr = np.asarray(env.data.get("price", []), dtype=float)
-        if price_arr.size <= 0:
-            return 0.0
-        pl = float(np.quantile(price_arr, 0.35))
-        ph = float(np.quantile(price_arr, 0.75))
-        pscore = np.clip((price_arr[j0:j1] - pl) / max(ph - pl, 1e-6), 0.0, 1.0)
-        if hasattr(env, "mu_grid_profile"):
-            mu_arr = np.asarray(env.mu_grid_profile, dtype=float)
-            ml = float(cfg.external_mu_min)
-            mh = float(cfg.external_mu_max)
-            mscore = np.clip((mu_arr[j0:j1] - ml) / max(mh - ml, 1e-6), 0.0, 1.0)
+def direct_budgets(env, t, hp, envelope, intent, *, enabled, comfort, hvac_min):
+    """M1 关闭经济协调时，按各资源自身包络独立解码六维预算。"""
+    cfg = env.cfg
+    hvac = intent["hvac_ch"] - intent["hvac_dis"]
+    limits = (envelope.hvac_ch_max_by_building if hvac >= 0
+              else envelope.hvac_dis_max_by_building)
+    ratio = (hp + hvac * limits) / np.maximum(cfg.hvac_p_max, 1e-6)
+    hp = _hvac_res._project_hvac_physical_ratio(
+        env, t, ratio, enabled, comfort, hvac_min) * cfg.hvac_p_max
+    bes = intent["bes_ch"] - intent["bes_dis"]
+    bc = max(0., bes) * envelope.bes_ch_max
+    bd = max(0., -bes) * envelope.bes_dis_max
+    ev = intent["ev_flex"] - intent["ev_v2g"]
+    actions = []
+    for i, state in enumerate(env.ev_ctrl.all_states(env, t)):
+        if not state.available:
+            actions.append(0.)
+        elif ev >= 0:
+            kw = envelope.ev_must_ch_by_type[i] + ev * envelope.ev_flex_ch_max_by_type[i]
+            actions.append(min(kw / state.p_ch, 1.))
         else:
-            mscore = np.zeros_like(pscore)
-        return float(np.clip(np.max(0.55 * pscore + 0.45 * mscore), 0.0, 1.0))
-    except Exception:
-        return 0.0
-
-
-def _carbon_value_per_kwh(cfg, mu_val: float) -> float:
-    """外部碳因子折算的碳价值（元/kWh）。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"价格换算工具"段。
-    mu 是 t/MWh，carbon_market_price 是 元/t -> 元/kWh。
-    供 _effective_price_at 把碳价并入有效电价。
-    """
-    # mu is t/MWh, carbon_market_price is RMB/t -> RMB/kWh.
-    return (float(cfg.carbon_market_price) * float(mu_val)) / 1000.0
-
-
-def _mu_at(env, cfg, signal, idx: int) -> float:
-    """取第 idx 步的外部碳因子；没有外生曲线时回落到 signal / 配置基值。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"价格换算工具"段。
-    供 _effective_price_at 计算含碳的有效电价。
-    """
-    try:
-        if hasattr(env, "mu_grid_profile"):
-            arr = np.asarray(env.mu_grid_profile, dtype=float)
-            if arr.size:
-                return float(arr[int(np.clip(idx, 0, arr.size - 1))])
-    except Exception:
-        note_failure(env, "model.coordination.marginal.marginal_algorithm")
-        pass
-    return float(getattr(signal, "mu", cfg.external_mu_base)) if signal is not None else float(cfg.external_mu_base)
-
-
-def _effective_price_at(env, cfg, signal, idx: int, peak_value: float = 0.0) -> float:
-    """含碳价与峰值附加值的有效电价（元/kWh）。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"价格换算工具"段。
-    供保守利润 V2G 评分统一用"元/kWh"口径，避免重复计入碳/稀缺收益。
-    """
-    try:
-        price_arr = np.asarray(env.data.get("price", []), dtype=float)
-        price_v = float(price_arr[int(np.clip(idx, 0, price_arr.size - 1))]) if price_arr.size else float(getattr(signal, "price", 0.70))
-    except Exception:
-        price_v = float(getattr(signal, "price", 0.70)) if signal is not None else 0.70
-    return float(price_v + float(cfg.ec_price_carbon_weight) * _carbon_value_per_kwh(cfg, _mu_at(env, cfg, signal, idx)) + peak_value)
-
-
-def _future_recover_eff_price(env, cfg, signal, t: int) -> float:
-    """未来恢复放电窗口的有效电价分位数（元/kWh）。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"价格换算工具"段。
-    供保守利润 V2G 评分把"放出去的电能未来能收回多少钱"折算成同一口径。
-    """
-    try:
-        w = max(1, int(cfg.v2g_profit_lookahead_window))
-        q = float(cfg.v2g_profit_future_quantile)
-        j0 = min(int(t) + 1, int(cfg.horizon) - 1)
-        j1 = min(int(t) + 1 + w, int(cfg.horizon))
-        vals = [_effective_price_at(env, cfg, signal, j, 0.0) for j in range(j0, j1)]
-        if not vals:
-            return _effective_price_at(env, cfg, signal, t, 0.0)
-        return float(np.quantile(np.asarray(vals, dtype=float), q))
-    except Exception:
-        return _effective_price_at(env, cfg, signal, t, 0.0)
-
-
-def _v2g_high_value_window(cfg, price_norm: float, highcarbon: float,
-                           scarcity_signal: float) -> bool:
-    """判定当前是否处于"高价值 V2G 窗口"。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的 V2G 高价值窗口判定。
-    门限用的是协调器已在用的归一化信号，而真正的 V2G 价值仍是下面的 元/kWh。
-    目的：让 V2G 只是有收益的补充资源，而不是全天充放电的激励。
-    """
-    window = (
-        (float(price_norm) >= float(cfg.v2g_price_threshold))
-        or (float(highcarbon) >= float(cfg.v2g_carbon_threshold))
-        or (float(scarcity_signal) >= float(cfg.v2g_grid_pressure_threshold))
-    )
-    if not bool(cfg.v2g_requires_high_value_window):
-        window = True
-    return window
-
-
-def _adjust_v2g_budget(cfg, env, signal, envlp, diag, *, ev_v2g_budget: float,
-                       v2g_opp: float, qE_norm: float, scarcity_signal: float,
-                       t: int, rt: float, future_eff_global: float,
-                       v2g_high_value_window: bool) -> float:
-    """V2G 全局预算调整：机会地板 → 全局队列软缩放 → 保守利润地板。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"V2G 机会分数与门限"段。
-    依次施加三道预算约束，返回调整后的 ev_v2g_budget，
-    并把各自的诊断量写进 diag（键与取值口径与原实现一致）。
-    """
-    budget = ev_v2g_budget
-    if bool(cfg.ev_v2g_opportunity_floor_enabled) and envlp.ev_dis_max > 1e-9:
-        thr = float(cfg.ev_v2g_opp_threshold)
-        if v2g_opp > thr and qE_norm < float(cfg.ev_v2g_global_q_hard):
-            floor_kw = float(cfg.ev_v2g_budget_floor_frac) * v2g_opp * float(envlp.ev_dis_max)
-            if floor_kw > budget:
-                diag["EV_V2GOpportunityFloorKW"] = float(floor_kw - budget)
-                budget = floor_kw
-
-    # Global EV queue is now a soft fleet budget scaler, not a one-bit fleet
-    # shutdown.  Hard blocking is kept only when the fleet-level deadline
-    # queue is very high; per-type gates below remain the main safety layer.
-    q_soft = float(cfg.ev_v2g_global_q_soft)
-    q_hard = float(cfg.ev_v2g_global_q_hard)
-    if qE_norm >= q_hard:
-        budget = 0.0
-        diag["EV_GlobalV2GBlockedByQ"] = 1
-        diag["EV_V2GGlobalBudgetScale"] = 0.0
-    elif qE_norm > q_soft:
-        scale = float(np.clip((q_hard - qE_norm) / max(q_hard - q_soft, 1e-6), 0.0, 1.0))
-        budget *= scale
-        diag["EV_V2GGlobalBudgetScale"] = scale
-
-    if bool(cfg.conservative_profit_v2g_enabled) and bool(cfg.v2g_profit_budget_enabled) and envlp.ev_dis_max > 1e-9:
-        peak_val = float(cfg.v2g_peak_value_max) * scarcity_signal
-        now_eff = _effective_price_at(env, cfg, signal, t, peak_val)
-        deg = float(cfg.ev_deg_cost_dis) + float(cfg.ev_deg_cost_ch) * rt
-        base_net = now_eff - future_eff_global * rt - deg
-        margin = float(cfg.v2g_profit_margin)
-        diag["EV_V2GProfitFleetNet"] = float(base_net)
-        if v2g_high_value_window and base_net > margin and qE_norm < q_hard:
-            lev = float(np.clip((base_net - margin) / max(float(cfg.v2g_profit_score_scale), 1e-6), 0.0, 1.0))
-            p_floor = float(cfg.v2g_profit_budget_frac) * lev * float(envlp.ev_dis_max)
-            p_floor = min(p_floor, float(cfg.v2g_profit_budget_cap_frac) * float(envlp.ev_dis_max))
-            if p_floor > budget:
-                diag["EV_V2GProfitBudgetKW"] = float(p_floor - budget)
-                budget = p_floor
-    return budget
-
-
-def _add_ev_candidates(ctx: _EvCandidateContext, cand: "CandidateCollector",
-                       diag: Dict[str, Any]) -> List[float]:
-    """逐 EV 类型打分并收集候选：柔性充电候选 + V2G 候选（含逐类型安全门限）。
-
-    来自 :func:`marginal_algorithm` 第三代协调器的"构造候选动作"里的 EV 部分。
-    逐类型门限在必须充电与可恢复性压力下按类型屏蔽，不会整体关停其它灵活类型。
-    返回本次收集到的 V2G 净利润列表（供 diag 的均值/最大值统计）。
-    """
-    cfg, env, envlp, ev_states, must, intent = (
-        ctx.cfg, ctx.env, ctx.envlp, ctx.ev_states, ctx.must, ctx.intent)
-    qE_arr, qE_norm, qC_norm, mu_norm = ctx.qE_arr, ctx.qE_norm, ctx.qC_norm, ctx.mu_norm
-    lowcarbon, highcarbon = ctx.lowcarbon, ctx.highcarbon
-    renewable_score, price_norm = ctx.renewable_score, ctx.price_norm
-    surplus_signal, scarcity_signal = ctx.surplus_signal, ctx.scarcity_signal
-    v2g_opp, future_v2g_opp = ctx.v2g_opp, ctx.future_v2g_opp
-    ev_flex_budget, ev_v2g_budget = ctx.ev_flex_budget, ctx.ev_v2g_budget
-    rt, future_eff_global = ctx.rt, ctx.future_eff_global
-    v2g_high_value_window = ctx.v2g_high_value_window
-
-    soft = np.asarray(getattr(envlp, "ev_soft_pressure_by_type", np.zeros(len(ev_states))), dtype=float)
-    recp = np.asarray(envlp.ev_recoverability_pressure_by_type, dtype=float)
-    cval = np.asarray(envlp.ev_carbon_value_by_type, dtype=float)
-    pot = np.asarray(envlp.ev_v2g_potential_by_type, dtype=float)
-    soc_by = np.asarray(envlp.ev_soc_by_type, dtype=float)
-    cap_by = np.maximum(np.asarray(envlp.ev_capacity_by_type, dtype=float), 1.0)
-    _profit_nets: List[float] = []
-    for i, st in enumerate(ev_states):
-        if i >= len(envlp.ev_flex_ch_max_by_type) or not st.available:
-            continue
-        soc_full = float(np.clip(soc_by[i] / cap_by[i], 0.0, 1.0))
-        psoft = float(soft[i]) if i < len(soft) else 0.0
-        prec = float(recp[i]) if i < len(recp) else 0.0
-        ev_ch_pmax = min(float(envlp.ev_flex_ch_max_by_type[i]), ev_flex_budget)
-        # V2G safety is per-type: must-charge and recoverability pressure can
-        # block one EV class without shutting down all other flexible classes.
-        ev_dis_pmax = float(envlp.ev_dis_max_by_type[i]) if i < len(envlp.ev_dis_max_by_type) else 0.0
-        if i < len(must) and must[i] > 1e-9:
-            ev_dis_pmax = 0.0; diag["EV_TypeV2GBlockedByMust"] += 1
-        pressure_i = max(psoft, prec)
-        p_hard = float(cfg.ev_v2g_pressure_hard)
-        p_soft = float(cfg.ev_v2g_pressure_soft)
-        qei = float(qE_arr[i]) / max(float(cfg.coord_qev_norm), 1.0) if i < len(qE_arr) else qE_norm
-        qei = float(np.clip(qei, 0.0, 3.0))
-        if pressure_i >= p_hard:
-            ev_dis_pmax = 0.0; diag["EV_TypeV2GBlockedByPressure"] += 1
-        elif ev_dis_pmax > 0.0:
-            press_gate = 1.0
-            if pressure_i > p_soft:
-                press_gate = float(np.clip((p_hard - pressure_i) / max(p_hard - p_soft, 1e-6), 0.0, 1.0))
-            q_gate = float(np.clip((float(cfg.ev_v2g_global_q_hard) - qei) /
-                                   max(float(cfg.ev_v2g_global_q_hard), 1e-6), 0.0, 1.0))
-            ev_dis_pmax *= float(np.clip((press_gate * q_gate) ** float(cfg.ev_v2g_soft_scale_power), 0.0, 1.0))
-        ev_dis_pmax = min(ev_dis_pmax, ev_v2g_budget)
-
-        # Small tradable-reserve target: when future high-value V2G exists,
-        # give low-carbon charging extra MV until SOC exceeds service target
-        # by a modest reserve.
-        reserve_signal = 0.0
-        if bool(cfg.ev_v2g_trade_reserve_enabled):
-            reserve_frac = float(cfg.ev_v2g_trade_reserve_frac)
-            reserve_target = reserve_frac * cap_by[i] * future_v2g_opp
-            # Reserve should be based on actual tradable V2G margin
-            # (kWh above service/safety floor), not on a composite potential
-            # score.  Otherwise the reserve signal can disappear before EVs
-            # have physically prepared enough inventory for later V2G.
-            margin_by = np.asarray(getattr(envlp, "ev_v2g_margin_by_type", np.zeros(len(ev_states))), dtype=float)
-            margin_kwh = max(0.0, float(margin_by[i]) if i < len(margin_by) else 0.0)
-            reserve_gap = max(0.0, reserve_target - margin_kwh)
-            reserve_signal = float(np.clip(reserve_gap / max(reserve_frac * cap_by[i], 1e-6), 0.0, 1.0)) if reserve_frac > 1e-9 else 0.0
-        debt_signal = 0.0
-        if bool(cfg.ev_v2g_recovery_debt_enabled) and i < len(ctx.ev_recovery_debt):
-            debt_signal = float(np.clip(ctx.ev_recovery_debt[i] / max(cap_by[i] * float(cfg.ev_v2g_recovery_debt_cap_frac), 1.0), 0.0, 1.0))
-
-        if bool(cfg.ev_flex_clean_value_enabled):
-            # EV flexible charging is an economic/nonurgent candidate; urgent
-            # service charging has already been executed through must-charge.
-            # Therefore service pressure enters only weakly here to avoid
-            # structurally blocking profitable V2G with a large EV_ch score.
-            ev_mv_ch = (float(cfg.mv_lowcarbon_w)*lowcarbon
-                        + float(cfg.mv_renewable_w)*renewable_score
-                        + float(cfg.mv_energy_balance_gain)*surplus_signal
-                        + float(cfg.ev_flex_service_q_w_clean)*qei
-                        + float(cfg.ev_flex_service_pressure_w_clean)*psoft
-                        + float(cfg.ev_flex_recoverability_w_clean)*prec
-                        + float(cfg.mv_ev_trade_reserve_w)*future_v2g_opp*reserve_signal
-                        + float(cfg.mv_ev_recovery_debt_w)*debt_signal
-                        - float(cfg.mv_qc_w)*qC_norm*mu_norm
-                        - float(cfg.mv_sat_w)*soc_full
-                        + float(cfg.mv_action_bias)*float(intent.get("ev_flex", 0.0)))
-        else:
-            ev_mv_ch = (float(cfg.mv_lowcarbon_w)*lowcarbon + float(cfg.mv_renewable_w)*renewable_score
-                        + float(cfg.mv_ev_q_ch_w)*qei + float(cfg.mv_ev_soft_pressure_w)*psoft
-                        + 0.70*prec + float(cfg.mv_energy_balance_gain)*surplus_signal
-                        + float(cfg.mv_ev_trade_reserve_w)*future_v2g_opp*reserve_signal
-                        + float(cfg.mv_ev_recovery_debt_w)*debt_signal
-                        - float(cfg.mv_qc_w)*qC_norm*mu_norm - float(cfg.mv_sat_w)*soc_full
-                        + float(cfg.mv_action_bias)*float(intent.get("ev_flex", 0.0)))
-
-        if bool(cfg.conservative_profit_v2g_enabled):
-            peak_val_i = float(cfg.v2g_peak_value_max) * scarcity_signal
-            now_eff_i = _effective_price_at(env, cfg, ctx.signal, ctx.t, peak_val_i)
-            deg_i = float(cfg.ev_deg_cost_dis) + float(cfg.ev_deg_cost_ch) * rt
-            service_i = (float(cfg.v2g_service_risk_cost_w) * float(pressure_i)
-                         + float(cfg.v2g_queue_risk_cost_w) * float(qei))
-            v2g_net_i = now_eff_i - future_eff_global * rt - deg_i - service_i
-            margin_i = float(cfg.v2g_profit_margin)
-            # Convert RMB/kWh net profit to the same dimensionless MV scale
-            # used by the sorter.  This is the only EV-discharge economic
-            # score; price/carbon/scarcity/queue terms are not added again.
-            v2g_score_i = (v2g_net_i - margin_i) / max(float(cfg.v2g_profit_score_scale), 1e-6)
-            ev_mv_dis = (float(v2g_score_i)
-                         + 0.08 * (float(pot[i]) if i < len(pot) else 0.0)
-                         + float(cfg.mv_action_bias)*float(intent.get("ev_v2g", 0.0)))
-            try:
-                _profit_nets.append(float(v2g_net_i))
-            except Exception:
-                note_failure(env, "v2g_profit_diag")
-            if (not v2g_high_value_window) or not (v2g_net_i > margin_i):
-                ev_dis_pmax = 0.0
-
-            if bool(cfg.v2g_independent_candidate_enabled):
-                # Add both candidates when individually positive; execution
-                # below enforces per-type charge/discharge mutual exclusion.
-                cand.add("ev", i, "ch", ev_mv_ch, ev_ch_pmax, "ev_flex")
-                cand.add("ev", i, "dis", ev_mv_dis, ev_dis_pmax, "ev_v2g")
-            else:
-                if ev_mv_dis > ev_mv_ch + float(cfg.v2g_profit_candidate_margin):
-                    cand.add("ev", i, "dis", ev_mv_dis, ev_dis_pmax, "ev_v2g")
-                else:
-                    cand.add("ev", i, "ch", ev_mv_ch, ev_ch_pmax, "ev_flex")
-        else:
-            ev_mv_dis = (float(cfg.mv_highcarbon_w)*highcarbon + float(cfg.mv_price_w)*price_norm
-                         + float(cfg.mv_qc_w)*qC_norm + float(cfg.mv_ev_carbon_w)*(float(cval[i]) if i < len(cval) else 0.0)
-                         + float(cfg.mv_ev_v2g_potential_w)*(float(pot[i]) if i < len(pot) else 0.0)
-                         + float(cfg.mv_ev_v2g_opp_w)*v2g_opp
-                         + float(cfg.mv_energy_balance_gain)*scarcity_signal
-                         - float(cfg.mv_ev_q_dis_w)*qei - float(cfg.mv_ev_pressure_dis_w)*pressure_i
-                         - float(cfg.mv_ev_deg_dis_w)*float(cfg.ev_deg_cost_dis)
-                         + float(cfg.mv_action_bias)*float(intent.get("ev_v2g", 0.0)))
-            if ev_mv_ch >= ev_mv_dis:
-                cand.add("ev", i, "ch", ev_mv_ch, ev_ch_pmax, "ev_flex")
-            else:
-                cand.add("ev", i, "dis", ev_mv_dis, ev_dis_pmax, "ev_v2g")
-    return _profit_nets
+            actions.append(max(ev * envelope.ev_dis_max_by_type[i] / state.p_dis, -1.))
+    return hp, bc, bd, actions
 
 
 def marginal_algorithm(env, t: int, bs: float, hp, pv: float, wt: float,
                                    bc: float, bd: float, ev_actions: list[float],
                                    bes_required_now: float = 0.0, signal=None,
                                    hvac_enabled: bool = True, comfort_on: bool = True,
-                                   hvac_min: float = 0.0):
+                                   hvac_min: float = 0.0, *, intent=None, envelope=None):
     """P1.2 marginal-value generalized-storage coordinator.
 
     Resource-level actor actions are interpreted as *budgets* and marginal
@@ -536,9 +163,10 @@ def marginal_algorithm(env, t: int, bs: float, hp, pv: float, wt: float,
     hp = np.asarray(hp, dtype=float).copy()
     ev_actions = [0.0 for _ in range(env.ev.n_types)]
     ev_states = env.ev_ctrl.all_states(env, t)
-    intent = getattr(env, "_aggregate_resource_intent", {}) or {}
-    envlp = env.ges_env.compute(env, t, hp, signal=signal, hvac_enabled=hvac_enabled,
-                                 comfort_on=comfort_on, hvac_min=hvac_min)
+    if intent is None:
+        intent = getattr(env, "_aggregate_resource_intent", {}) or {}
+    envlp = envelope if envelope is not None else env.ges_env.compute(
+        env, t, hp, signal=signal, hvac_enabled=hvac_enabled, comfort_on=comfort_on, hvac_min=hvac_min)
 
     diag = {
         "coord_trim_kw": 0.0, "coord_hvac_release_kw": 0.0, "coord_surplus_absorb_kw": 0.0,
@@ -680,7 +308,7 @@ def marginal_algorithm(env, t: int, bs: float, hp, pv: float, wt: float,
         if i < len(must) and st.available and must[i] > 1e-9:
             ch[i] = min(float(must[i]), st.p_ch)
             ev_actions[i] = max(0.0, min(1.0, ch[i] / max(st.p_ch, 1e-6)))
-    p_net = p_net0 + float(np.sum(ch))
+    p_net = p_net0  # build_signals already includes mandatory EV charging.
 
     # ==== 6. 动作预算解析 ====
     hvac_ch_budget = float(np.clip(intent.get("hvac_ch", 0.0), 0.0, 1.0)) * float(np.sum(envlp.hvac_ch_max_by_building))
@@ -739,6 +367,12 @@ def marginal_algorithm(env, t: int, bs: float, hp, pv: float, wt: float,
             if p_floor > ev_v2g_budget:
                 diag["EV_V2GProfitBudgetKW"] = float(p_floor - ev_v2g_budget)
                 ev_v2g_budget = p_floor
+
+    # Neither a profit floor nor an opportunity floor may undo an ablation.
+    if not cfg.exp_ev_flexible or not cfg.exp_v2g_enabled:
+        ev_v2g_budget = 0.0
+    if not cfg.exp_ev_flexible:
+        ev_flex_budget = 0.0
 
     # ==== 8. 构造候选动作（各资源的边际价值见 resources/*.py） ====
     cand = CandidateCollector(cfg)
@@ -901,7 +535,7 @@ def marginal_algorithm(env, t: int, bs: float, hp, pv: float, wt: float,
 # ============================================================================
 def physical_adapter(env, t: int, bs: float, hp_sum: float, pv: float, wt: float,
                                   bc: float, bd: float, ev_actions: list[float],
-                                  bes_required_now: float = 0.0):
+                                  bes_required_now: float = 0.0, *, price, mu, subsidy):
     """v7.2 service-first, grid-aware action allocation.
 
     Actor outputs are treated as intent.  The allocation layer protects EV
@@ -921,7 +555,7 @@ def physical_adapter(env, t: int, bs: float, hp_sum: float, pv: float, wt: float
 
     if bool(cfg.grid_import_envelope_enabled):
         cap = env._grid_import_cap(t)
-        ch, dis = _ev_res._ev_power_from_action(env, ev_actions, ev_states)
+        ch, dis = _estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
         pred_grid = max(float(bs + hp_sum + bc + ch.sum() - pv - wt - bd - dis.sum()), 0.0)
         excess = max(0.0, pred_grid - cap - float(cfg.grid_envelope_reserve))
         if excess > 1e-6 and bool(cfg.nonurgent_charge_budget_enabled):
@@ -941,7 +575,7 @@ def physical_adapter(env, t: int, bs: float, hp_sum: float, pv: float, wt: float
                 red = min(bc - max(bes_required_now, 0.0), excess)
                 bc -= red; excess -= red
             # Use BES as peak support if it can still recover.
-            if excess > 1e-6 and bool(cfg.bes_peak_support_enabled):
+            if excess > 1e-6 and cfg.exp_bes_flexible and cfg.bes_peak_support_enabled:
                 floor, _, _ = _bes_res._bes_recoverability_limits(env, t)
                 margin = float(cfg.bes_peak_support_margin)
                 avail = max(0.0, (env.soc - floor - margin) * cfg.eta_dis / max(cfg.dt, 1e-6))

@@ -98,7 +98,7 @@ class ModelCfg:
 
     ev_no_trip_prob: float = 0.10    # 当日不出车概率
 
-    ev_early_return_prob: float = 0.20  # 提前返场（全天可充）概率
+    ev_early_return_prob: float = 0.20  # 末次返场提前一个时段概率
 
     grid_contract_cap: float = 2200.0
 
@@ -431,12 +431,6 @@ class ModelCfg:
 
     coord_hvac_keepaway_margin: float = 0.03
 
-    coord_bes_first_trim: bool = True
-
-    coord_add_surplus_charge_enabled: bool = True
-
-    coord_surplus_charge_frac: float = 0.55
-
     ges_bes_recover_margin_frac: float = 0.0
 
     coord_qc_norm: float = 500.0
@@ -446,8 +440,6 @@ class ModelCfg:
     coord_qb_norm: float = 80.0
 
     coord_qev_norm: float = 80.0
-
-    coord_ev_enabled: bool = True
 
     # /P1.2 marginal-value GES coordinator.  These weights are grouped by
     # physical/resource role rather than tuned for a single scenario.
@@ -459,13 +451,9 @@ class ModelCfg:
     # whenever the *average* EV deadline queue is non-zero.  The global queue is
     # now a soft fleet-level budget scaler, while hard blocking is applied per
     # EV type by must-charge/recoverability pressure below.
-    ev_v2g_global_q_cut: float = 0.78  # legacy alias; kept for old scripts/teacher
-
     ev_v2g_global_q_soft: float = 0.70
 
     ev_v2g_global_q_hard: float = 0.95
-
-    ev_v2g_pressure_cut: float = 0.92  # legacy alias now used as hard type gate
 
     ev_v2g_pressure_soft: float = 0.65
 

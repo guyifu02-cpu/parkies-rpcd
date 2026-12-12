@@ -80,59 +80,49 @@ class HeterogeneousEVFleet:
         # 也与 V2G 碳信用 r_ev_carbon 正比于 mu 一致。
         # 原式 (0.5 - mu) 方向相反：碳越干净越放电，与“低碳引导 V2G”相悖。
         z = t[9] * price_diff + t[10] * soc_r + t[11] + t[13] * (mu - 0.5)
-        return 1.0 / (1.0 + __import__('numpy').exp(-z))
+        return 1.0 / (1.0 + np.exp(-z))
 
     def step(self, actions, subsidy, price, drive_energy, dt, mu=0.5):
-        """Advance the heterogeneous EV fleet by one step.
+        result = self.preview(actions, subsidy, price, drive_energy, dt, mu, self.soc)
+        self.soc = result[0].tolist()
+        return result
 
-        The discharge ceiling reserves this step's driving energy first, so the
-        returned ``ed`` is the physically deliverable discharge power and the SOC
-        never falls below ``soc_min`` because of the discharge itself.
-        """
-        ec_t=0.0; ed_t=0.0; soc_new=list(self.soc)
-        ec_pt=[0.0]*self.n_types; ed_pt=[0.0]*self.n_types
-        # drive_energy may be a scalar (legacy total) or a per-type vector.
-        import numpy as _np
-        _drive_arr = _np.asarray(drive_energy, dtype=float).reshape(-1)
-        _drive_is_vector = _drive_arr.size >= self.n_types
-        for i,t in enumerate(self.types):
-            a=actions[i] if i<len(actions) else 0.0
-            cur_soc=self.soc[i]; cap=t[1]*t[2]
-            # 本步行驶能耗每个车型只算一次，且必须先于充/放分支扣除。
-            _drive_i = float(_drive_arr[i]) if _drive_is_vector else float(_drive_arr[0])
-            if cur_soc < t[7]*cap + 0.05 and a < 0: a=0.0
-            if a >= 0:
-                ec=min(abs(a)*t[3]*t[1], self.ch_max[i],
-                       max((t[8]*cap-cur_soc)/(self.eta_ch*dt),0))
-                ed=0.0
+    def power_limits(self, i, soc, drive, dt):
+        """物理功率上限。充电受当前 SOC 限制，放电先预留本步行驶能量。"""
+        room = max(0., self.soc_max[i] - soc)
+        surplus = max(0., soc - drive - self.soc_min[i])
+        charge = min(self.ch_max[i], room / (self.eta_ch * dt))
+        discharge = min(self.dis_max[i], surplus * self.eta_dis / dt)
+        if soc < self.soc_min[i] + 0.05:
+            discharge = 0.
+        return charge, discharge
+
+    def preview(self, actions, subsidy, price, drive_energy, dt, mu, soc):
+        """按车型计算下一步电量与实际充放电功率，不改写车队状态。"""
+        drive = np.asarray(drive_energy, dtype=float).reshape(-1)
+        if drive.size == 1:
+            drive = np.full(self.n_types, drive[0])
+        if drive.size != self.n_types or len(actions) != self.n_types or len(soc) != self.n_types:
+            raise ValueError("EV actions, SOC and driving energy must match the fleet")
+        charge = np.zeros(self.n_types)
+        discharge = np.zeros(self.n_types)
+        next_soc = np.zeros(self.n_types)
+        for i, typ in enumerate(self.types):
+            ch_max, dis_max = self.power_limits(i, soc[i], drive[i], dt)
+            if actions[i] >= 0:
+                charge[i] = min(actions[i] * self.ch_max[i], ch_max)
             else:
-                # P0-6：放电上限预留本步行驶能耗，扣完 drive 后 SOC 仍不低于 soc_min。
-                available = max(0.0, cur_soc - _drive_i - t[7]*cap)
-                ed_r=min(abs(a)*t[4]*t[1], self.dis_max[i],
-                         max(available*self.eta_dis/dt,0))
-                w=self.sigmoid(t, price-0.38, cur_soc/max(cap,1), mu)
-                w_s=1.0+t[12]*max(subsidy,0)/max(price,0.01) if hasattr(t[12], '__mul__') else 1.0
-                ed=ed_r*max(0,min(1,w*w_s))
-                ec=0.0
-            sen=cur_soc+self.eta_ch*ec*dt-ed*dt/self.eta_dis-_drive_i
-            soc_new[i]=max(t[7]*cap, min(t[8]*cap, sen))
-            ec_pt[i]=ec; ed_pt[i]=ed; ec_t+=ec; ed_t+=ed
-        self.soc=soc_new
-        return __import__('numpy').array(soc_new), ec_t, ed_t, __import__('numpy').array(ec_pt), __import__('numpy').array(ed_pt)
-
-
-"""Standard Park-IES 24h profiles for GES-RPCD-LyDDPG v7.2.
-
-The profiles are intentionally transparent and parameterized for thesis
-experiments.  `scenario_seed` controls small stochastic variations, while
-`seed` is reserved for training randomness.
-"""
+                request = min(-actions[i] * self.dis_max[i], dis_max)
+                willingness = self.sigmoid(typ, price - 0.38, soc[i] / self.cap_by_type[i], mu)
+                incentive = 1.0 + typ[12] * max(subsidy, 0.) / max(price, 0.01)
+                discharge[i] = request * max(0., min(1., willingness * incentive))
+            energy = soc[i] + self.eta_ch * charge[i] * dt - discharge[i] * dt / self.eta_dis - drive[i]
+            next_soc[i] = max(self.soc_min[i], min(self.soc_max[i], energy))
+        return next_soc, float(charge.sum()), float(discharge.sum()), charge, discharge
 
 
 def make_profiles(cfg):
-    """make_profiles。
-    
-    """
+    """构造电价、可再生能源和负荷曲线。场景种子与训练种子可独立指定。"""
     T = int(cfg.horizon)
     h = np.arange(T)
     n = int(cfg.n_buildings)
@@ -141,7 +131,6 @@ def make_profiles(cfg):
     # TOU price: valley -> flat -> peak -> flat/evening peak -> valley.
     price = np.full(T, 0.70, dtype=float)
     price[(h < 7)] = 0.38
-    # ---- 计算 price[(h >= 10) &… ----
     price[(h >= 10) & (h < 15)] = 1.12
     price[(h >= 18) & (h < 21)] = 0.96
     # ---- 计算 price[(h >= 22)] ----
@@ -149,8 +138,6 @@ def make_profiles(cfg):
 
     # PV profile, with scenario scaling for robustness experiments.
     pv_peak = float(cfg.pv_peak_kw)
-    if not hasattr(cfg, 'pv_peak_kw') and hasattr(cfg, 'pv_scale'):
-        pv_peak = 260.0 * float(getattr(cfg, 'pv_scale', 1.0))
     pv = np.maximum(0.0, np.sin((h - 6) / 12.0 * np.pi)) * pv_peak
     # mild cloud perturbation, deterministic under scenario_seed
     cloud = 1.0 - 0.06 * rng.random(T)

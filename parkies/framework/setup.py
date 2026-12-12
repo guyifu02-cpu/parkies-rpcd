@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
@@ -11,7 +11,7 @@ import torch
 
 from parkies.model.config import CampusConfig
 from parkies.model.env import ParkIESEnv
-from parkies.core.diagnostics import note_failure
+from parkies.model.config.meta import DERIVED
 from parkies.model.config.constants import CONSTANT_FIELDS
 
 FINAL_BASE_OVERRIDES = dict(
@@ -97,9 +97,55 @@ FINAL_BASE_OVERRIDES = dict(
     gta_release_temp=1.5,
 )
 
-_HERE = Path(__file__).resolve().parent
+# Only explicitly supported optional keys may cross the experiment boundary.
+_LABELS = frozenset({
+    "config", "scenario_group", "sensitivity_family", "sensitivity_target",
+    "sensitivity_parameter", "sensitivity_factor",
+})
+_MODEL_OPTIONS = frozenset({
+    "carbon_hourly_quota", "carbon_price_high", "carbon_price_low", "ev_asym_pen_w",
+    "ev_core_asym_keep", "ev_core_dissat_keep", "ev_core_opp_keep", "ev_core_recover_keep",
+    "ev_core_service_keep", "ev_price_signal_mult", "ev_teacher_v2g_margin",
+    "ev_v2g_recover_margin_default_unlocked", "ev_v2g_recover_margin_effective",
+    "wt_cut_in", "wt_cut_out", "wt_rated_wind",
+})
+_AGENT_OPTIONS = frozenset({
+    "exp_batch_size", "exp_gamma", "exp_learning_rate", "exp_noise_decay",
+    "exp_noise_std_init", "exp_noise_std_min",
+    "critic_relabel_min_mask_mean",
+    "critic_relabel_safe_action",
+    "critic_relabel_target",
+    "safe_bc_coord_weight",
+    "safe_bc_coord_zero_margin",
+    "safe_bc_correction_threshold",
+    "safe_bc_correction_weight",
+    "safe_bc_delta_threshold",
+    "safe_bc_delta_weight",
+    "safe_bc_enabled",
+    "safe_bc_full_weight",
+    "safe_bc_gsaom_weight",
+    "safe_bc_lambda",
+    "safe_bc_lambda_max",
+    "safe_bc_max_weight",
+    "safe_bc_mode",
+    "safe_bc_physical_delta_scale",
+    "safe_bc_physical_delta_threshold",
+    "safe_bc_physical_delta_weight",
+    "safe_bc_positive_eps",
+    "safe_bc_ratio_target",
+    "safe_bc_raw_to_coord_scale",
+    "safe_bc_raw_to_coord_threshold",
+    "safe_bc_raw_to_coord_weight",
+    "safe_bc_recent_min_weight",
+    "safe_bc_recent_window",
+    "safe_bc_safe_zero_margin",
+    "safe_bc_start_ep",
+    "safe_bc_violation_weight",
+    "safe_bc_warmup_steps",
+    "safe_bc_zero_margin",
+})
+_OPTIONAL_KEYS = _LABELS | _MODEL_OPTIONS | _AGENT_OPTIONS
 
-_PROJECT_ROOT = _HERE.parent
 
 def set_global_seed(seed: int) -> None:
     random.seed(seed)
@@ -125,7 +171,14 @@ def make_cfg(
     输出：CampusConfig
 
     """
-    cfg = CampusConfig(n_buildings=10, n_clusters=3, seed=seed)
+    fields = CampusConfig.__dataclass_fields__
+    keys = set(overrides or {})
+    invalid = (keys - fields.keys() - _OPTIONAL_KEYS) | keys.intersection(DERIVED)
+    if invalid:
+        raise ValueError(f"未知或派生的配置字段 {sorted(invalid)}")
+    # Merge raw values first. The constructor expands templates exactly once.
+    cfg = SimpleNamespace(**{k: f.default for k, f in fields.items()})
+    cfg.seed = seed
     for k, v in FINAL_BASE_OVERRIDES.items():
         # Keep behavior: carbon_cost_scale follows cfg.cost_scale.
         if k == "carbon_cost_scale" and v is None:
@@ -181,7 +234,7 @@ def make_cfg(
     # Enforce the baseline fair-comparison protocol after experiment overrides,
     # unless a script explicitly asks for the old protected baseline by setting
     # baseline_keep_long_term_projector=True.
-    if (not bool(lyapunov_enabled)) and (not bool(getattr(cfg, "baseline_keep_long_term_projector", False))):
+    if (not bool(lyapunov_enabled)) and (not bool(cfg.baseline_keep_long_term_projector)):
         # Strict baseline isolation: DDPG/TD3/SAC keep the same physical plant
         # and the same hard action clipping, but receive no proposed
         # Lyapunov/RPCD/long-term-service mechanisms.  This block is applied
@@ -258,10 +311,12 @@ def make_cfg(
         cfg.v2g_queue_risk_cost_w = 0.0
         cfg.ev_flex_service_q_w_clean = 0.0
         cfg.ev_flex_service_pressure_w_clean = 0.0
-    # Recompute derived fields after all experiment overrides.
-    if hasattr(cfg, "__post_init__"):
-        cfg.__post_init__()
-    return cfg
+    merged = vars(cfg)
+    result = CampusConfig(**{key: merged[key] for key in fields})
+    for key in _OPTIONAL_KEYS.intersection(merged):
+        setattr(result, key, merged[key])
+    return result
+
 
 def make_env(
     seed: int,
@@ -274,13 +329,7 @@ def make_env(
                    allow_constant_overrides=allow_constant_overrides)
     env = ParkIESEnv(cfg)
     env = _apply_env_experiment_modifiers(env)
-    # Synchronize cfg.state_dim with the actual environment state.  Some EV-on
-    # stage overrides add diagnostic state features after dataclass __post_init__.
-    try:
-        cfg.state_dim = int(len(env.reset()))
-    except Exception:
-        note_failure(None, "framework.setup.make_env")
-        pass
+    cfg.state_dim = len(env.reset())
     return cfg, env
 
 def _apply_env_experiment_modifiers(env: ParkIESEnv) -> ParkIESEnv:
@@ -293,58 +342,58 @@ def _apply_env_experiment_modifiers(env: ParkIESEnv) -> ParkIESEnv:
     cfg = env.cfg
     data = getattr(env, "data", None)
     if isinstance(data, dict):
-        if bool(getattr(cfg, "exp_flat_price", False)) and "price" in data:
+        if bool(cfg.exp_flat_price) and "price" in data:
             data["price"] = np.full_like(data["price"], float(np.mean(data["price"])))
-        if bool(getattr(cfg, "exp_load_up", False)) and "base" in data:
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if bool(cfg.exp_load_up) and "base" in data:
+            lv = float(cfg.exp_stress_level)
             data["base"] = data["base"] * (1.0 + lv)
-        if bool(getattr(cfg, "exp_hot_day", False)) and "tout" in data:
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if bool(cfg.exp_hot_day) and "tout" in data:
+            lv = float(cfg.exp_stress_level)
             data["tout"] = data["tout"] + 8.0 * lv
-        if bool(getattr(cfg, "exp_source_down", False)):
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if bool(cfg.exp_source_down):
+            lv = float(cfg.exp_stress_level)
             if "pv" in data:
                 data["pv"] = data["pv"] * (1.0 - lv)
             if hasattr(env, "wt_power"):
                 env.wt_power = np.asarray(env.wt_power) * (1.0 - lv)
-    if bool(getattr(cfg, "exp_fixed_carbon_factor", False)) and hasattr(env, "mu_grid_profile"):
+    if bool(cfg.exp_fixed_carbon_factor) and hasattr(env, "mu_grid_profile"):
         env.mu_grid_profile = np.full_like(env.mu_grid_profile, float(np.mean(env.mu_grid_profile)))
-    if bool(getattr(cfg, "exp_carbon_up", False)) and hasattr(env, "mu_grid_profile"):
-        lv = float(getattr(cfg, "exp_stress_level", 0.0))
+    if bool(cfg.exp_carbon_up) and hasattr(env, "mu_grid_profile"):
+        lv = float(cfg.exp_stress_level)
         env.mu_grid_profile = np.asarray(env.mu_grid_profile) * (1.0 + lv)
-    if bool(getattr(cfg, "exp_carbon_noise", False)) and hasattr(env, "mu_grid_profile"):
-        lv = float(getattr(cfg, "exp_stress_level", 0.0))
+    if bool(cfg.exp_carbon_noise) and hasattr(env, "mu_grid_profile"):
+        lv = float(cfg.exp_stress_level)
         rng = np.random.default_rng(int(cfg.seed) + 919)
         env.mu_grid_profile = np.asarray(env.mu_grid_profile) * (1.0 + rng.normal(0.0, lv, size=len(env.mu_grid_profile)))
         env.mu_grid_profile = np.clip(env.mu_grid_profile, 0.05, 1.5)
 
     # Robustness/generalization modifiers for RPCD input streams.
     if isinstance(data, dict):
-        if "price" in data and getattr(cfg, "exp_price_scale", None) is not None:
-            data["price"] = np.asarray(data["price"], dtype=float) * float(getattr(cfg, "exp_price_scale"))
-        if "price" in data and bool(getattr(cfg, "exp_price_noise", False)):
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if "price" in data and cfg.exp_price_scale != 1.0:
+            data["price"] = np.asarray(data["price"], dtype=float) * float(cfg.exp_price_scale)
+        if "price" in data and bool(cfg.exp_price_noise):
+            lv = float(cfg.exp_stress_level)
             rng = np.random.default_rng(int(cfg.seed) + 202)
             data["price"] = np.asarray(data["price"], dtype=float) * (1.0 + rng.normal(0.0, lv, size=len(data["price"])))
             data["price"] = np.clip(data["price"], 0.05, None)
-        if "price" in data and int(getattr(cfg, "exp_price_shift_hours", 0) or 0) != 0:
-            data["price"] = np.roll(np.asarray(data["price"], dtype=float), int(getattr(cfg, "exp_price_shift_hours")))
-        if bool(getattr(cfg, "exp_source_noise", False)):
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if "price" in data and int(cfg.exp_price_shift_hours or 0) != 0:
+            data["price"] = np.roll(np.asarray(data["price"], dtype=float), int(cfg.exp_price_shift_hours))
+        if bool(cfg.exp_source_noise):
+            lv = float(cfg.exp_stress_level)
             rng = np.random.default_rng(int(cfg.seed) + 303)
             if "pv" in data:
                 data["pv"] = np.clip(np.asarray(data["pv"], dtype=float) * (1.0 + rng.normal(0.0, lv, size=len(data["pv"]))), 0.0, None)
             if hasattr(env, "wt_power"):
                 env.wt_power = np.clip(np.asarray(env.wt_power, dtype=float) * (1.0 + rng.normal(0.0, lv, size=len(env.wt_power))), 0.0, None)
-        if "base" in data and bool(getattr(cfg, "exp_base_noise", False)):
-            lv = float(getattr(cfg, "exp_stress_level", 0.0))
+        if "base" in data and bool(cfg.exp_base_noise):
+            lv = float(cfg.exp_stress_level)
             rng = np.random.default_rng(int(cfg.seed) + 404)
             base = np.asarray(data["base"], dtype=float)
             data["base"] = np.clip(base * (1.0 + rng.normal(0.0, lv, size=base.shape)), 0.0, None)
 
-    if bool(getattr(cfg, "exp_ev_mobility_stress", False)) and hasattr(env, "ev"):
-        # Stress the existing EV model without changing env internals: reduce initial SOC.
-        lv = float(getattr(cfg, "exp_stress_level", 0.0))
-        if hasattr(env, "soc_ev"):
-            env.soc_ev = np.asarray(env.soc_ev, dtype=float) * max(0.0, 1.0 - 0.35 * lv)
+    if cfg.exp_ev_mobility_stress and cfg.ev_types == CampusConfig.__dataclass_fields__["ev_types"].default:
+        # E4 supplies its own stressed fleet. Apply the generic reduction only to the default fleet.
+        lv = float(cfg.exp_stress_level)
+        scale = max(0.0, 1.0 - 0.35 * lv)
+        env.ev.soc_init = np.maximum(env.ev.soc_min, np.asarray(env.ev.soc_init) * scale).tolist()
     return env

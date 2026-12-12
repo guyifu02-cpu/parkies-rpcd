@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+import random
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -48,6 +50,8 @@ class AgentBase:
     def act(self, state: np.ndarray, explore: bool = False) -> np.ndarray:
         """返回 [-1,1] 内的 float32 动作向量。"""
         a = np.asarray(self._act(state, explore), dtype=np.float32).reshape(-1)
+        if a.size != self.action_dim or not np.isfinite(a).all():
+            raise ValueError("Invalid action returned by policy")
         return np.clip(a, -1.0, 1.0).astype(np.float32)
 
     def update(self) -> Optional[Dict[str, float]]:
@@ -59,6 +63,8 @@ class AgentBase:
 
     def push(self, s, a, r, ns, done, drift=None,
              meta: Optional[Dict[str, Any]] = None) -> None:
+        if np.shape(a) != (self.action_dim,) or not all(np.isfinite(x).all() for x in (s, a, r, ns)):
+            raise ValueError("Invalid replay transition")
         self.buf.push(s, a, r, ns, done, drift=drift, meta=meta)
 
     def save(self, path, *, episode: int = 0,
@@ -81,6 +87,54 @@ class AgentBase:
         # 兼容旧格式：重构前权重直接放在顶层，没有 "state" 这一层
         self._load_state_dict(payload.get("state", payload))
         return payload
+
+    def _optimizers(self):
+        return {k: v for k, v in vars(self).items() if isinstance(v, torch.optim.Optimizer)}
+
+    def save_training(self, path) -> None:
+        """在更新边界保存智能体、回放池及随机数状态，不保存环境或实验调度器。"""
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        counters = ("current_ep", "update_steps", "total_it", "noise_std")
+        torch.save({
+            "format": "parkies.agent.v1",
+            "algo": self.algo,
+            "config": asdict(self.cfg),
+            "action_dim": self.action_dim,
+            "state": self._state_dict(),
+            "optimizers": {k: v.state_dict() for k, v in self._optimizers().items()},
+            "progress": {k: getattr(self, k) for k in counters if hasattr(self, k)},
+            "replay": self.buf.buf,
+            "push_count": self.buf.push_count,
+            "python_rng": random.getstate(),
+            "numpy_rng": np.random.get_state(),
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state_all() if self.device.type == "cuda" else None,
+        }, path)
+
+    def load_training(self, path) -> None:
+        """恢复同配置的可信训练快照，包括进程的 Python、NumPy 和 PyTorch 随机数状态。"""
+        payload = torch.load(path, map_location="cpu", weights_only=False)
+        if payload.get("format") != "parkies.agent.v1":
+            raise ValueError("Expected training snapshot, use load() for policy weights")
+        optimizers = self._optimizers()
+        if (payload["algo"] != self.algo or payload["config"] != asdict(self.cfg)
+                or payload["action_dim"] != self.action_dim
+                or payload["optimizers"].keys() != optimizers.keys()
+                or payload["replay"].maxlen != self.buf.buf.maxlen):
+            raise ValueError("Incompatible training snapshot")
+        self._load_state_dict(payload["state"])
+        for name, optimizer in optimizers.items():
+            optimizer.load_state_dict(payload["optimizers"][name])
+        for name, value in payload["progress"].items():
+            setattr(self, name, value)
+        self.buf.buf = payload["replay"]
+        self.buf.push_count = payload["push_count"]
+        random.setstate(payload["python_rng"])
+        np.random.set_state(payload["numpy_rng"])
+        torch.set_rng_state(payload["torch_rng"])
+        if payload["cuda_rng"] is not None:
+            torch.cuda.set_rng_state_all(payload["cuda_rng"])
 
     # ------------------------------------------------------------------
     # 探索与训练节奏

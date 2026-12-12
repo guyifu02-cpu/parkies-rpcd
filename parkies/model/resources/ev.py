@@ -1,9 +1,4 @@
-"""EV 资源模块：车队状态机（原 model/ev.py）+ 车队能力计算。
-
-资源函数第一个参数是 env 实例，
-其余签名与原方法完全一致。env 通过 __getattr__ 回落到这里，
-因此既有调用点 ``self._xxx(...)`` 不需要改动。
-"""
+"""EV 资源模型，统一计算离站服务、可调能力和充放电边界。"""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +7,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from parkies.core.diagnostics import note_failure
-from parkies.core.numeric import clip as _clip
+from parkies.core.numeric import clip as _clip, quantile as _quantile
 from parkies.model.resources import hvac as _hvac_res
 
 
@@ -22,89 +17,22 @@ def _ev_enabled(env) -> bool:
 
 
 def _ev_must_charge_power(env, t: int) -> float:
-    """Minimum urgent EV charging power implied by deadline deficits.
-
-    This is a signal feature rather than a hard action.  It enters the R part
-    of RPCD so that renewable adequacy is evaluated against unavoidable EV
-    service pressure.
-    """
-    if not _ev_enabled(env):
-        return 0.0
-    try:
-        p = 0.0
-        for st in env.ev_ctrl.all_states(env, t):
-            if not st.available:
-                continue
-            if st.deadline_deficit > 1e-6:
-                p += min(st.p_ch, st.deadline_deficit / max(env.ev.eta_ch * env.cfg.dt, 1e-6))
-        return float(p)
-    except Exception:
-        return 0.0
+    """RPCD 只计入截止硬缺口，不计入临近离站的软服务裕度。"""
+    return float(sum(st.required_kw(env.ev.eta_ch, env.cfg.dt, st.deadline_deficit)
+                     for st in env.ev_ctrl.all_states(env, t)
+                     if st.deadline_deficit > 1e-6))
 
 
 def _ev_must_charge_power_by_type(env, t: int):
-    """Urgent EV charging power by type for service/flex separation.
-
-    v7.2a delegates this decision to EVController.  The previous v7.2
-    implementation added ev_service_margin * cap at every hour, which
-    unintentionally converted a soft service margin into mandatory charging
-    and locked out EV V2G.
-
-    P1-13：控制器抛错时**不得**静默返回全零——全零会被上层读成"没有服务压力"，
-    协调器随即放开 V2G 放电，直接威胁 EV 离站服务。这里退回到保守估算。
-    """
+    """分配层使用包含临近离站裕度的紧急充电量。失败时用同一状态公式重算。"""
     if not _ev_enabled(env):
         return np.zeros(0, dtype=float)
     try:
-        if hasattr(env.ev_ctrl, "must_charge_power_by_type"):
-            return env.ev_ctrl.must_charge_power_by_type(env, t)
+        return env.ev_ctrl.must_charge_power_by_type(env, t)
     except Exception:
         note_failure(env, "ev_must_charge_controller")
-    return _ev_must_charge_power_conservative(env, t)
-
-
-def _ev_must_charge_power_conservative(env, t: int):
-    """Conservative per-type must-charge power used when the controller fails.
-
-    首选 EVController.state 的 urgent_deficit（必须充电的紧急缺口）；控制器状态
-    不可用时，用 SOC 相对参考值的缺口做同口径估算。只有 EV 未启用或车型数为 0
-    时才返回全零数组。
-    """
-    try:
-        n_types = int(getattr(env.ev, "n_types", 0))
-    except Exception:
-        return np.zeros(0, dtype=float)
-    if n_types <= 0:
-        return np.zeros(0, dtype=float)
-    denom = max(float(getattr(env.ev, "eta_ch", 1.0)) * float(env.cfg.dt), 1e-6)
-    # 1) 控制器状态重算
-    try:
-        out = np.zeros(n_types, dtype=float)
-        for i in range(n_types):
-            st = env.ev_ctrl.state(env, t, i)
-            if not bool(getattr(st, "available", False)):
-                continue
-            deficit = max(0.0, float(getattr(st, "urgent_deficit", 0.0)))
-            out[i] = min(float(getattr(st, "p_ch", 0.0)), deficit / denom)
-        return out
-    except Exception:
-        note_failure(env, "ev_must_charge_conservative")
-    # 2) SOC 缺口估算（与控制器 urgent_deficit 同口径）
-    try:
-        out = np.zeros(n_types, dtype=float)
-        soc_ref = np.asarray(getattr(env.ev, "soc_ref", []), dtype=float).reshape(-1)
-        soc_ev = np.asarray(getattr(env, "soc_ev", []), dtype=float).reshape(-1)
-        p_ch_max = np.asarray(getattr(env.ev, "ch_max", []), dtype=float).reshape(-1)
-        for i in range(min(n_types, soc_ref.size, soc_ev.size)):
-            need = max(0.0, float(soc_ref[i]) - float(soc_ev[i]))
-            p = need / denom
-            if i < p_ch_max.size:
-                p = min(float(p_ch_max[i]), p)
-            out[i] = max(0.0, p)
-        return out
-    except Exception:
-        # 连状态/缺口都取不到时的最后兜底，仍不得抛异常。
-        return np.zeros(n_types, dtype=float)
+        return np.asarray([st.required_kw(env.ev.eta_ch, env.cfg.dt, st.urgent_deficit)
+                           for st in env.ev_ctrl.all_states(env, t)], dtype=float)
 
 
 def _ev_grid_headroom(env, t: int) -> float:
@@ -157,14 +85,62 @@ def _ev_next_departure_slot(env, i: int, t: int) -> int | None:
 # 以下为 EV 车队状态机（原 parkies/model/ev.py，已并入本模块）
 # ======================================================================
 
-def _quantile(x, q: float, default: float) -> float:
-    try:
-        arr = np.asarray(x, dtype=float).reshape(-1)
-        if arr.size == 0:
-            return float(default)
-        return float(np.quantile(arr, q))
-    except Exception:
-        return float(default)
+def mobility_profiles(cfg, fleet):
+    """按车型匹配原始可用窗口和行驶能耗，同一随机种子同时控制两条曲线。"""
+    t = np.arange(cfg.horizon)
+    drive = np.zeros((fleet.n_types, cfg.horizon))
+    available = np.zeros_like(drive, dtype=bool)
+    for i, typ in enumerate(fleet.types):
+        name = str(typ[0]).lower()
+        cap = fleet.cap_by_type[i]
+        if "private" in name:
+            available[i] = (t >= 20) | (t < 7) | ((t >= 9) & (t < 17))
+            trips = ((7, 9, .080), (17, 19, .070))
+        elif "taxi" in name:
+            available[i] = (t >= 11) & (t < 13)
+            trips = ((8, 11, .045), (14, 18, .060))
+        elif "bus" in name:
+            available[i] = (t >= 22) | (t < 5) | ((t >= 10) & (t < 14))
+            trips = ((6, 9, .035), (16, 20, .045))
+        else:
+            available[i] = (t >= 18) | (t < 8)
+            trips = ((7, 11, .060), (15, 17, .040))
+        for start, end, fraction in trips:
+            drive[i, start:end] = fraction * cap
+
+    if not cfg.ev_stochastic or not fleet.n_types:
+        return available, drive
+    seed = cfg.behavior_seed if cfg.behavior_seed is not None else cfg.scenario_seed
+    rng = np.random.default_rng(int(cfg.seed if seed is None else seed) * 7919 + 13)
+    for i in range(fleet.n_types):
+        shift = int(round(rng.normal(0., cfg.ev_arrival_sigma)))
+        if shift:
+            available[i] = np.roll(available[i], shift)
+            drive[i] = np.roll(drive[i], shift)
+        event = rng.random()
+        if event < cfg.ev_no_trip_prob:
+            available[i] = True
+            drive[i] = 0.
+        elif event < cfg.ev_no_trip_prob + cfg.ev_early_return_prob:
+            advance_last_return(available[i], drive[i])
+        sigma = cfg.ev_mileage_sigma
+        if sigma > 0:
+            drive[i] *= np.clip(1. + rng.normal(0., sigma), max(0., 1. - 3. * sigma), 1. + 3. * sigma)
+
+    fleet.soc_init = [
+        float(np.clip(soc * (1. + rng.normal(0., cfg.ev_soc_sigma)), low, high))
+        for soc, low, high in zip(fleet.soc_init, fleet.soc_min, fleet.soc_max)
+    ]
+    return available, drive
+
+
+def advance_last_return(available: np.ndarray, drive: np.ndarray) -> None:
+    """将最后一次返场提前一格，仅缩短对应的出行段。"""
+    returns = np.flatnonzero(~available & np.roll(available, -1))
+    if returns.size:
+        slot = int(returns[-1])
+        available[slot] = True
+        drive[slot] = 0.0
 
 
 @dataclass
@@ -205,6 +181,12 @@ class EVControlState:
     urgent_deficit: float = 0.0
     flexible_soc: float = 0.0
 
+    def required_kw(self, eta_ch, dt, deficit):
+        """将能量缺口换成不超过车型额定功率的本步充电需求。"""
+        if not self.available or deficit <= 1e-9:
+            return 0.0
+        return min(self.p_ch, deficit / (eta_ch * dt))
+
 
 class EVController:
     """Renewable-price-carbon-deadline EV controller.
@@ -221,7 +203,7 @@ class EVController:
     # through helper methods so old config files remain valid.
     # ------------------------------------------------------------------
     def _effective_ref_relax(self) -> float:
-        # Honor experiment overrides directly.  The main -aligned default is
+        # Honor experiment overrides directly.  The default is
         # set explicitly in config/make_cfg (0.08), while ev_v2g_ref_relax_min can
         # still be used by a scenario to impose a documented floor.
         cfg = self.cfg
@@ -281,22 +263,20 @@ class EVController:
         return float(max(0.0, recover))
 
     # ---------- state construction ----------
-    def state(self, env, t: int, i: int) -> EVControlState:
+    def state(self, env, t: int, i: int, *, after_step: bool = False) -> EVControlState:
         """汇总 EV 控制器状态：可用窗口、SOC、目标与截止缺口，供观测与协调使用。
 
         """
         cfg = env.cfg
         typ = env.ev.types[i]
         name = str(typ[0])
-        n_vehicle = float(typ[1])
-        cap_one = float(typ[2])
-        cap = max(n_vehicle * cap_one, 1.0)
-        p_ch = max(float(typ[3]) * n_vehicle, 1e-6)
-        p_dis = max(float(typ[4]) * n_vehicle, 1e-6)
+        cap = env.ev.cap_by_type[i]
+        p_ch = max(env.ev.ch_max[i], 1e-6)
+        p_dis = max(env.ev.dis_max[i], 1e-6)
         soc = float(env.soc_ev[i])
-        soc_min = float(typ[7]) * cap
-        soc_ref = float(typ[6]) * cap
-        soc_max = float(typ[8]) * cap
+        soc_min = env.ev.soc_min[i]
+        soc_ref = env.ev.soc_ref[i]
+        soc_max = env.ev.soc_max[i]
 
         if hasattr(env, "ev_avail"):
             tt = min(t, env.cfg.horizon - 1)
@@ -319,30 +299,29 @@ class EVController:
             remaining_future = float(max(0, cfg.horizon - t - 1))
             current_window_future = remaining_future
 
-        # P0-5：口径对齐 constraints/safety.py 的 drive_to_dep
-        # （np.sum(env.ev_drive_by_type[i, int(t):int(dep)+1])）：
-        # 决策时刻 t 的 SOC 尚未扣除 drive[t]（行驶能耗与本步充放同时结算），
-        # 因此服务目标必须覆盖"当前时刻起到日末"的全部行驶能耗，
-        # 否则 EV 服务需求被系统性低估。
+        # Pre-step SOC still owes drive[t]. Post-step queues retain the same
+        # departure window, but must only account for trips strictly after t.
+        start = t + int(after_step)
         if hasattr(env, "ev_drive_by_type"):
-            future_drive = max(0.0, float(np.sum(env.ev_drive_by_type[i, t:])))
+            drive = env.ev_drive_by_type[i]
         elif hasattr(env, "ev_drive"):
-            future_drive = max(0.0, float(np.sum(env.ev_drive[t:])) * cap / max(float(env.ev.total_cap), 1.0))
+            drive = np.asarray(env.ev_drive) * cap / max(float(env.ev.total_cap), 1.0)
         else:
-            future_drive = 0.0
+            drive = np.zeros(cfg.horizon)
+        future_drive = max(0.0, float(np.sum(drive[start:])))
+        window_end = t + 1 + int(current_window_future)
+        window_drive = float(np.sum(drive[start:window_end])) if available else 0.0
 
         future_recover = self._future_recover_energy(env, t, i, p_ch)
         current_window_recover = float(p_ch * float(getattr(env.ev, "eta_ch", 1.0)) * max(current_window_future, 0.0) * float(cfg.dt))
         deadline_recover = current_window_recover if (available and bool(cfg.ev_deadline_current_window)) else future_recover
 
-        # The service target is the energy required to finish the remaining day
-        # around soc_ref after future driving.  It is clipped to physical limits.
-        # Unlike , an additional soft target margin is NOT embedded here;
-        # soft margins are handled by queues/terminal cost and late-window must-charge.
+        # Both lower bounds refer to energy BEFORE the outstanding trips.
+        # Reserve covers the rest of the day, reference applies at departure.
         reserve_margin = float(cfg.ev_reserve_margin) * cap
         hard_margin = float(cfg.ev_hard_soc_margin) * cap
         reserve = min(soc_max, max(soc_min + hard_margin, soc_min + future_drive + reserve_margin))
-        service_target = min(soc_max, max(soc_ref, reserve))
+        service_target = min(soc_max, max(soc_ref + window_drive, reserve))
 
         # Deadline deficit means: even if all future plugged-in slots charge at
         # max power, the service target still cannot be reached unless we charge now.
@@ -400,8 +379,8 @@ class EVController:
             flexible_soc=max(0.0, soc - v2g_floor),
         )
 
-    def all_states(self, env, t: int) -> List[EVControlState]:
-        return [self.state(env, t, i) for i in range(env.ev.n_types)]
+    def all_states(self, env, t: int, *, after_step: bool = False) -> List[EVControlState]:
+        return [self.state(env, t, i, after_step=after_step) for i in range(env.ev.n_types)]
 
     # ---------- service/flex split helpers ----------
     def must_charge_power(self, env, t: int, i: int) -> float:
@@ -412,10 +391,7 @@ class EVController:
         action with positive charging.
         """
         st = self.state(env, t, i)
-        if not st.available or st.urgent_deficit <= 1e-9:
-            return 0.0
-        p = st.urgent_deficit / max(float(env.ev.eta_ch) * float(env.cfg.dt), 1e-6)
-        return float(min(st.p_ch, max(0.0, p)))
+        return st.required_kw(env.ev.eta_ch, env.cfg.dt, st.urgent_deficit)
 
     def must_charge_power_by_type(self, env, t: int) -> np.ndarray:
         return np.asarray([self.must_charge_power(env, t, i) for i in range(env.ev.n_types)], dtype=float)
@@ -702,23 +678,6 @@ def _diag_ev_action_kw(env, ev_actions, ev_states) -> tuple[float, float]:
     except Exception:
         return 0.0, 0.0
     return float(max(ch, 0.0)), float(max(dis, 0.0))
-
-
-def _ev_power_from_action(env, actions, ev_states):
-    """由聚合 EV 动作估计充/放功率（协调器共用，不改 EVFleet 状态）。"""
-    cfg = env.cfg
-    ch = np.zeros(len(actions))
-    dis = np.zeros(len(actions))
-    for i, (act, st) in enumerate(zip(actions, ev_states)):
-        if not st.available:
-            continue
-        if act >= 0:
-            room = max((st.soc_max - st.soc) / max(env.ev.eta_ch * cfg.dt, 1e-6), 0.0)
-            ch[i] = min(float(act) * st.p_ch, st.p_ch, room)
-        else:
-            flex_dis = st.v2g_margin * env.ev.eta_dis / max(cfg.dt, 1e-6)
-            dis[i] = min(abs(float(act)) * st.p_dis, st.p_dis, max(flex_dis, 0.0))
-    return ch, dis
 
 
 def _protect_must_charge(env, ev_actions, ev_states, must_p):

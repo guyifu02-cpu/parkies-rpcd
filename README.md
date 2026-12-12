@@ -4,6 +4,12 @@
 
 ## 快速开始
 
+使用 Python 3.10 或更高版本。在虚拟环境中进入仓库根目录，按需安装依赖。
+
+    python -m pip install -e ".[dev]"       # 运行、测试和静态检查
+    python -m pip install -e ".[dev,plot]"  # 同时安装绘图依赖
+
+
     python main.py smoke                 # 30 秒自检：环境 + 规则基线
     python main.py list                  # 列出 16 个实验
     python main.py run E1                # 跑一个实验
@@ -11,21 +17,21 @@
     python main.py all                   # 按顺序跑全部实验
     python main.py figures               # 生成论文图（只读 results/）
 
-依赖：numpy、torch、scikit-learn；绘图另需 matplotlib、pandas。
-本仓库按"在仓库根目录直接运行"设计，不需要安装。
+模型依赖 NumPy、PyTorch 和 scikit-learn。实验入口依赖仓库内的规格和脚本，请从仓库根目录运行。
 
 ## 目录
 
     main.py              CLI 入口
     params.py            实验全局参数（回合数、种子、方法清单）
-    specs.py             场景与扫描规格定义
+    specs/               场景与扫描规格定义
     experiments.py       16 个实验的声明与执行
     parkies/
       core/              数值工具（无内部依赖）
       model/             物理模型与 MDP
-        config.py        配置：物理 / 控制 / 协议三组参数
+        config/          物理、控制、实验协议参数
         env.py           环境骨架：reset / _state / step
-        phases.py        step 的 13 个阶段
+        phases.py        一步调度的 13 个阶段
+        phases_state.py  动作、资源、碳、队列、奖励和审计状态
         physics/         碳、设备、广义储能包络
         resources/       BES / EV / HVAC 资源模型
         coordination/    边际 GES 协调器与 RPCD 信号
@@ -38,39 +44,31 @@
     tests/               不变量测试与黄金基线
     docs/参数手册.md     配置字段说明
 
-## 核心机制
+## 调度与实验协议
 
-actor 输出 6 维资源级预算 → 边际 GES 协调器分配稀缺/富余功率 → UnifiedGSAOM
-四道守卫（EV → BES → HVAC → 碳）兜底硬可行 → Lyapunov 队列给出长时约束压力 →
-safe-BC 把整条后处理链蒸馏回 actor，critic 输入按实际执行动作重标记。
+启用 EV 时，RPCD-LyDDPG 的六维动作依次表示 HVAC 蓄能与释放、BES 充放电、EV 弹性充电与 V2G 预算。关闭 EV 后保留前四维。普通 DRL 基线使用直接物理动作。以 `cfg.action_dim` 为准，`env.step` 要求一维有限向量，并把数值裁剪至 [-1, 1]。
 
-## 约定
+边际协调器按资源包络分配预算。启用安全层时，GSAOM 依次检查 EV、BES、HVAC 和剩余碳预算。投影异常会记录失败并中止当前步。物理执行后更新队列并计算奖励。约束冲突可能导致场景不可行，最终判定见 `OverallFeasible`。
 
-- **可行性口径唯一**：`parkies/metrics/schema.py` 的 `FeasibilityThresholds` 是全库
-  唯一阈值定义，指标计算与检查点选择共用。输出表里的 `OverallFeasible` 是
-  唯一的"是否可行"列。
-- **基线隔离**：非 Lyapunov 方法（ddpg / td3 / sac）不获得 RPCD 信号、队列影子价、
-  可恢复性特征与长时服务投影器，只保留物理可行裁剪。
-- **检查点选择**：默认 `validation_3seed`，在固定 3 个验证种子上按可行性优先评分
-  取最优；最终指标回到训练同种子做确定性 rollout。
+- `parkies/metrics/schema.py` 的 `FeasibilityThresholds` 定义阈值。检查点和统计表共用可行性判定。
+- 默认 `validation_3seed` 对每个验证种子分别判定可行性，再汇总评分。最终在训练种子下确定性评估。固定 `scenario_seed` 时，不同训练种子可共享物理场景。
+- `make_cfg` 在合并覆盖项后只扩展一次建筑模板。未知字段及派生维度会触发错误。配置说明见 [参数手册](docs/参数手册.md) 和 [模型常数表](docs/模型常数表.md)。
 
-## 工具
+## 保存与恢复
 
-    python tools/run_gates.py                 # 一键跑全部必跑门禁（任一不过即非零退出）
-    python tools/run_gates.py --fast          # 只跑静态门禁（跳过 pytest 与回归探针）
-    python tools/regression.py capture        # 捕获黄金基线
-    python tools/regression.py verify         # 重跑并与基线比对
+`agent.save(path)` 和 `agent.load(path)` 用于策略检查点。不同算法的文件名包含各自的方法名。旧 SAC 文件中缺失的温度无法还原，会沿用当前智能体的值。
 
-门禁分两层：**Tier 1 必跑**（能挡论文级错误、判定确定）——回归探针、pytest、
-配置元数据与幽灵参数、配置读取纪律、指标列三方对齐、阶段流一致性、
-BES 终端偏差口径、V2G 碳符号；**Tier 2 报告型**（判定含启发式，只供人工查看）——
-`tools/check_dead_code.py`、`tools/structure_report.py`、`tools/find_duplicate_specs.py`。
+在训练更新之间调用 `agent.save_training(path)`。重新构造同算法、同维度、同配置的智能体后调用 `agent.load_training(path)`。快照含目标网络、优化器、回放池、探索参数和进程随机数状态。环境、实验循环进度和检查点选择历史由调用方管理。加载会还原进程随机数状态，请仅加载可信文件。
 
-## 测试
+## 验证
 
     python -m pytest tests -q
+    python tools/run_gates.py                # 全部必跑检查
+    python tools/run_gates.py --fast         # 静态检查
+    python tools/check_scenarios.py          # 逐实验场景运行 24 小时
+    python tools/regression.py verify        # 当前六组回归探针
+    python tools/regression.py verify --historical  # 对比旧版结果，存在差异时返回非零
 
-`tests/test_invariants.py` 覆盖结构不变量：观测维度、动作范围、算法接口统一、
-可行性阈值单一来源、CSV 无重复列。`tests/golden/baseline.json` 是 6 个探针的
-黄金基线，其中 `branch_matrix` 覆盖 27 组配置，用于在重构 model 层时发现
-未预期路径上的行为变化。
+当前回归文件为 `tests/golden/dispatch_v2.json`。历史结果保留在 `tests/golden/baseline.json`。核对差异来源后才应执行 `python tools/regression.py capture`，该命令会更新当前回归文件。训练探针对 PyTorch 版本和浮点环境敏感。
+
+[重构与验证记录](docs/调度重构与验证.md) 说明行为变更、短训练对照和复现范围。

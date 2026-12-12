@@ -6,26 +6,21 @@ from __future__ import annotations
 from parkies.core.numeric import first_num
 from parkies.core.numeric import first_value
 from parkies.core.numeric import parse_floats
-from parkies.core.numeric import row_num
-from parkies.core.numeric import to_float as fval
+from parkies.core.numeric import to_float, finite_mean
 from parkies.core.numeric import to_float_or_none
 import math
 import numpy as np
-from typing import Any, Iterable, List, Mapping, Sequence
+from typing import Any, List, Mapping, Sequence
 from parkies.core.diagnostics import note_failure
+
+
+fval = to_float
+_finite_mean = finite_mean
 
 
 def _as_list(traj: Sequence[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
     return list(traj or [])
 
-
-def _finite_mean(xs: Iterable[Any], default: float = 0.0) -> float:
-    vals: List[float] = []
-    for x in xs:
-        y = fval(x, np.nan)
-        if math.isfinite(y):
-            vals.append(y)
-    return float(np.mean(vals)) if vals else float(default)
 
 
 def _traj_array_means(traj: Sequence[Mapping[str, Any]], *keys: str) -> List[float]:
@@ -42,12 +37,8 @@ def _get(m: Mapping[str, Any], *keys: str, default: Any = 0.0) -> Any:
     return first_value(m, *keys, default=default)
 
 
-def _num(m: Mapping[str, Any], *keys: str, default: float = 0.0) -> float:
-    """行内多别名取数（宽松口径：取第一个非空别名再转换）。
-
-    与 ``fnum`` 共用 core.numeric.row_num 这一份实现，区别只在 strict 口径。
-    """
-    return row_num(m, *keys, default=default, strict=False)
+# 与约束、检查点共享有限值和别名规则。
+_num = first_num
 
 
 def _last(traj: Sequence[Mapping[str, Any]], *keys: str, default: Any = 0.0) -> Any:
@@ -70,7 +61,7 @@ def _finite(x: Any) -> bool:
 
 
 def fnum(row: Mapping[str, Any], *keys: str, default: float = 0.0) -> float:
-    """行内多别名取数（严格口径：跳过转不出有限 float 的别名）。
+    """行内多别名取数，跳过转不出有限 float 的别名。
 
     与 ``_num`` 共用 core.numeric.row_num 这一份实现。
     """

@@ -1,8 +1,4 @@
-"""HVAC资源模块。
-
-从 ``parkies.model.env.ParkIESEnv`` 迁出；函数第一个参数是 env 实例，
-其余签名与原方法完全一致。调用点显式写 ``hvac.fn(env, ...)``。
-"""
+"""楼栋热储能、舒适边界、功率投影与簇级协调。"""
 from __future__ import annotations
 
 from typing import Any, Tuple
@@ -36,7 +32,7 @@ def comfort_bounds(env: Any, t: int) -> Tuple[np.ndarray, np.ndarray]:
         return env.cfg.temp_min_work.copy(), env.cfg.temp_max_work.copy()
     return env.cfg.temp_min_off.copy(), env.cfg.temp_max_off.copy()
 
-def hvac_esoc(cfg, temp: np.ndarray, tmin: np.ndarray, tmax: np.ndarray) -> np.ndarray:
+def hvac_esoc(cfg, temp: np.ndarray, tmin: np.ndarray, tmax: np.ndarray, *, clip: bool = True) -> np.ndarray:
     """Equivalent SOC of HVAC/building thermal storage.
 
     Cooling mode: lower indoor temperature means more stored cooling energy.
@@ -48,7 +44,30 @@ def hvac_esoc(cfg, temp: np.ndarray, tmin: np.ndarray, tmax: np.ndarray) -> np.n
         esoc = (np.asarray(tmax, dtype=float) - temp) / span
     else:
         esoc = (temp - np.asarray(tmin, dtype=float)) / span
-    return np.clip(esoc, 0.0, 1.0)
+    return np.clip(esoc, 0.0, 1.0) if clip else esoc
+
+
+def interior_ratio(env, t, ratio, hvac_min, gain, *, clip_esoc):
+    """按簇调整功率。调度使用原始 ESOC，末端投影使用物理区间内的 ESOC。"""
+    cfg = env.cfg
+    work = env.data["work"][t] > 0.5 or 6 <= t < 8
+    if work:
+        tmin, tmax = cfg.temp_min_work, cfg.temp_max_work
+        lower, upper = cfg.hvac_esoc_min_work, cfg.hvac_esoc_max_work
+    else:
+        tmin, tmax = cfg.temp_min_off, cfg.temp_max_off
+        lower, upper = cfg.hvac_esoc_min_off, cfg.hvac_esoc_max_off
+    esoc = hvac_esoc(cfg, env.temp, tmin, tmax, clip=clip_esoc)
+    result = np.asarray(ratio, dtype=float).copy()
+    for cluster in np.unique(env.cl):
+        mask = env.cl == cluster
+        avg = float(np.mean(esoc[mask]))
+        if avg > upper:
+            result[mask] = np.minimum(result[mask], hvac_min + gain * max(0., upper - lower))
+        elif avg < lower:
+            result[mask] = np.maximum(result[mask], hvac_min + gain)
+    return result, esoc
+
 
 def cluster_reduce(env: Any, values: np.ndarray, how: str = "mean") -> np.ndarray:
     """楼栋 -> 簇 的聚合统一入口（how="mean" 或 "sum"）。"""
@@ -166,13 +185,11 @@ def _apply_hvac_active_storage(env, t: int, hr_b, *, bs: float, pv: float, wt: f
     target_c = env.ges.hvac_esoc_targets(env, t, signal)
     _sig = env._coord_signal(signal)
     charge_score, discharge_score = _sig["charge_score"], _sig["discharge_score"]
-    # ---- 计算 high_ren, low_car… ----
     high_ren, low_carbon = _sig["high_ren"], _sig["low_carbon"]
     high_carbon, high_price, low_ren = _sig["high_carbon"], _sig["high_price"], _sig["low_ren"]
 
     # Positive cluster adjustment means virtual charging; negative means release.
     adj_c = np.zeros_like(esoc_c, dtype=float)
-    # ---- ① 遍历 range(len(esoc_c)) ----
     for ci in range(len(esoc_c)):
         err = float(target_c[ci] - esoc_c[ci])
         if err >= 0:
@@ -256,7 +273,6 @@ def _hvac_actor_intent_to_ratio(env, t: int, hvac_action, hvac_enabled: bool = T
     lo = _project_hvac_physical_ratio(env, t, np.zeros(n_b) + float(hvac_min), hvac_enabled, comfort_on, hvac_min) * pmax
     hi = _project_hvac_physical_ratio(env, t, np.ones(n_b), hvac_enabled, comfort_on, hvac_min) * pmax
     hp = np.clip(base, lo, hi)
-    # ---- ① 遍历 range(n_cl) ----
     for ci in range(n_cl):
         mask = (env.cl == ci)
         if np.sum(mask) == 0:
@@ -345,7 +361,6 @@ def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: 
     delta = weighted / max(float(np.sum(weighted)), 1e-9) * min(amount, avail)
     # Numerical guard: no building can receive more than its potential.
     overflow_iter = 0
-    # ---- 遍历 直到条件结束 ----
     while np.any(delta > potential + 1e-8) and overflow_iter < 4:
         over = delta > potential
         excess = float(np.sum(delta[over] - potential[over]))
@@ -360,7 +375,6 @@ def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: 
         hp = hp + delta
     else:
         hp = np.maximum(hp - delta, 0.0)
-    # ---- 返回结果 ----
     return hp, float(np.sum(delta))
 
 

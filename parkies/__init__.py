@@ -1,8 +1,8 @@
-"""第四章 RPCD-LyDDPG 包。
+"""园区综合能源调度与 RPCD-LyDDPG 实验。
 
-core      通用数值 / 向量 / 裁剪工具（单一实现，无内部依赖）
-model     物理模型与 MDP：config / env / phases / devices / ev / ges / safety / carbon_load / trajectory_export
-agents    算法：ddpg(+safe_bc) / td3_agent / sac_agent / networks / replay / buffer
-metrics   指标口径（schema）与计算（compute）
-framework 实验框架：setup / train / evaluate / checkpoint / io / policies / design
+core      数值工具、诊断、约束定义
+model     配置、设备、资源约束、协调、投影与调度流程
+agents    DDPG、LyDDPG、TD3、SAC、回放池与训练快照
+metrics   指标定义、统计和轨迹导出
+framework 实验配置、训练、验证、检查点选择与结果写入
 """

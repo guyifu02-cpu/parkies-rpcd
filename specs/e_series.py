@@ -84,9 +84,9 @@ def robustness_extended_specs(levels=None) -> List[Tuple[str, str, float, Dict]]
         ("thermal_load", "ThermalLoadUp_20", 0.20, dict(exp_load_up=True, exp_hot_day=True, exp_stress_level=0.20, carbon_daily_quota=11300.0, config="ThermalLoadUp_20")),
 
         # Carbon-factor upward bias: bounded robustness, not random carbon noise.
-        ("carbon_factor_up", "CarbonFactorUp_5", 0.05, dict(exp_carbon_up=True, exp_stress_level=0.05, external_mu_base=0.52*1.05, external_mu_min=0.35*1.05, external_mu_max=0.75*1.05, carbon_daily_quota=9200.0, config="CarbonFactorUp_5")),
-        ("carbon_factor_up", "CarbonFactorUp_10", 0.10, dict(exp_carbon_up=True, exp_stress_level=0.10, external_mu_base=0.52*1.10, external_mu_min=0.35*1.10, external_mu_max=0.75*1.10, carbon_daily_quota=10400.0, config="CarbonFactorUp_10")),
-        ("carbon_factor_up", "CarbonFactorUp_15", 0.15, dict(exp_carbon_up=True, exp_stress_level=0.15, external_mu_base=0.52*1.15, external_mu_min=0.35*1.15, external_mu_max=0.75*1.15, carbon_daily_quota=11300.0, config="CarbonFactorUp_15")),
+        ("carbon_factor_up", "CarbonFactorUp_5", 0.05, dict(exp_carbon_up=True, exp_stress_level=0.05, carbon_daily_quota=9200.0, config="CarbonFactorUp_5")),
+        ("carbon_factor_up", "CarbonFactorUp_10", 0.10, dict(exp_carbon_up=True, exp_stress_level=0.10, carbon_daily_quota=10400.0, config="CarbonFactorUp_10")),
+        ("carbon_factor_up", "CarbonFactorUp_15", 0.15, dict(exp_carbon_up=True, exp_stress_level=0.15, carbon_daily_quota=11300.0, config="CarbonFactorUp_15")),
 
         # EV mobility/service uncertainty.
         ("ev_mobility", "EVMobilityStress_10", 0.10, dict(exp_ev_mobility_stress=True, exp_stress_level=0.10, ev_types=_scale_ev_types(count_scale=1.10, target_delta=0.006, init_delta=-0.008), carbon_daily_quota=9200.0, config="EVMobilityStress_10")),

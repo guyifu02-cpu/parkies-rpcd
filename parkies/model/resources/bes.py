@@ -1,33 +1,27 @@
-"""BES资源模块。
-
-从 ``parkies.model.env.ParkIESEnv`` 迁出；函数第一个参数是 env 实例，
-其余签名与原方法完全一致。env 通过 __getattr__ 回落到这里，
-因此既有调用点 ``self._xxx(...)`` 不需要改动。
-"""
+"""BES 功率、终端可恢复区间、状态转移和调度候选。"""
 from __future__ import annotations
 
 import numpy as np
 
 
-def _bes_recoverability_limits(env, t: int) -> tuple[float, float, float]:
-    """Return (dynamic_floor, future_recover, required_charge_now).
+def recovery_band(cfg, t: int, margin: float):
+    """当前步结束时仍能到达终端目标带的 SOC 区间及剩余充放电量。"""
+    hours = max(cfg.horizon - t - 1, 0) * cfg.dt
+    future_charge = cfg.bes_p_max * cfg.eta_ch * hours
+    future_discharge = cfg.bes_p_max * hours / cfg.eta_dis
+    tolerance = max(margin, 0.0) + max(cfg.bes_recovery_tolerance or 0., 0.)
+    low = max(cfg.bes_soc_min, cfg.bes_soc_ref - tolerance - future_charge)
+    high = min(cfg.bes_soc_max, cfg.bes_soc_ref + tolerance + future_discharge)
+    if low > high:
+        raise ValueError("BES terminal target outside physical SOC range")
+    return low, high, future_charge, future_discharge
 
-    The floor is the minimum SOC after the current action such that the BES
-    can still recover to its reference by the end of the horizon using future
-    maximum charging.  It is only a terminal recoverability guard, not a
-    per-step SOC tracking target.
-    """
+
+def _bes_recoverability_limits(env, t: int) -> tuple[float, float, float]:
     cfg = env.cfg
-    remaining = max(int(cfg.horizon - t - 1), 0)
-    future_recover = float(cfg.bes_p_max) * float(cfg.eta_ch) * remaining * float(cfg.dt)
-    margin = float(cfg.bes_recoverability_margin)
-    # 终端恢复容差：终端 SOC 允许落在 [ref - band, ref + band] 内。
-    # band 与 GSAOM BES 守卫（constraints/safety.py）用同一口径，
-    # 保证“纯 Lyapunov 策略的可行恢复下限”与“守卫目标带”同源。
-    band = margin + max(float(cfg.bes_recovery_tolerance or 0.0), 0.0)
-    floor = max(float(cfg.bes_soc_min), float(cfg.bes_soc_ref) - band - future_recover)
-    required_now = max(0.0, (floor - float(env.soc)) / max(float(cfg.eta_ch) * float(cfg.dt), 1e-6))
-    return float(floor), float(future_recover), float(required_now)
+    floor, _, recover, _ = recovery_band(cfg, t, cfg.bes_recoverability_margin)
+    required = max(0., (floor - env.soc) / (cfg.eta_ch * cfg.dt))
+    return float(floor), float(recover), float(required)
 
 
 def step(env, bc: float, bd: float, charge_mu: float, mu: float):

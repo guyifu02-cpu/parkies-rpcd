@@ -33,12 +33,14 @@ from parkies.model.config.meta import FAMILIES, field_family, unit_of  # noqa: E
 
 SCAN_TARGETS = (
     list((ROOT / "specs").rglob("*.py"))
-    # 回归探针与测试也会覆盖配置：它们用到的字段同样是"可被覆盖的旋钮"
-    # （例如分支矩阵探针会切换 ev_stochastic），不能算模型常量。
     + list((ROOT / "tools").glob("regression.py"))
-    + list((ROOT / "tests").glob("*.py"))
     + [ROOT / "experiments.py", ROOT / "parkies/framework/setup.py", ROOT / "parkies/framework/cases.py"]
 )
+
+
+# 允许使用的模型变体显式登记，避免新增测试无意解冻物理常量。
+VARIANT_KEYS = {"dt", "hvac_schedule", "gsaom_hvac_guard_enabled",
+                "rpcd_carbon_queue_warm_start", "thermal_chi"}
 
 
 def _format_value(v) -> str:
@@ -84,7 +86,7 @@ def compute_constants() -> tuple[set, set]:
     except Exception as exc:  # pragma: no cover - 生成器自检
         print(f"[warn] 无法遍历实验用例({exc})，仅用静态扫描")
         dyn_knobs = set()
-    knobs = (static_knobs | dyn_knobs) & fields
+    knobs = (static_knobs | dyn_knobs | VARIANT_KEYS | set(FAMILIES["场景修饰与消融"])) & fields
     return fields - knobs, knobs
 
 

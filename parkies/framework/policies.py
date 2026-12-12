@@ -23,15 +23,25 @@ def apply_action_experiment_constraints(a: np.ndarray, env: ParkIESEnv) -> np.nd
     """Mask/transform actions for resource, V2G and safety ablation experiments."""
     a = np.asarray(a, dtype=float).copy()
     cfg = env.cfg
+    if cfg.aggregate_resource_action:
+        if not cfg.exp_hvac_flexible:
+            a[:2] = 0.
+        if not cfg.exp_bes_flexible:
+            a[2:4] = 0.
+        if not cfg.exp_ev_flexible:
+            a[4:] = 0.
+        if not cfg.exp_v2g_enabled:
+            a[5:] = 0.
+        return np.clip(a, -1., 1.)
     lay = action_layout(cfg, env)
-    if not bool(getattr(cfg, "exp_hvac_flexible", True)):
+    if not bool(cfg.exp_hvac_flexible):
         a[:lay["n_cl"]] = 0.0
-    if not bool(getattr(cfg, "exp_bes_flexible", True)):
+    if not bool(cfg.exp_bes_flexible):
         a[lay["bes_idx"]] = 0.0
-    if not bool(getattr(cfg, "exp_ev_flexible", True)):
+    if not bool(cfg.exp_ev_flexible):
         # Rigid EV charging baseline: no V2G/flex action. Safety/projector may still force urgent service.
         a[lay["ev_start"]:lay["ev_start"] + lay["ev_n"]] = 0.0
-    if not bool(getattr(cfg, "exp_v2g_enabled", True)):
+    if not bool(cfg.exp_v2g_enabled):
         evs = slice(lay["ev_start"], lay["ev_start"] + lay["ev_n"])
         a[evs] = np.maximum(a[evs], 0.0)
     return np.clip(a, -1.0, 1.0)

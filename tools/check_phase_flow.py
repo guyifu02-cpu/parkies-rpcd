@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """phases.py 阶段数据流检查器：校验 docstring 数据流表与代码一致 + 无前向引用。
 
-表语义（唯一定义）：阶段 N 的条目 = 本阶段写入的 StepState 字段。
-共享关系现在是显式的（st.<字段>），不再依赖闭包 nonlocal。
+表语义（唯一定义）：阶段 N 的条目 = 本阶段写入的 分组字段。
+共享关系现在是显式的（状态对象.字段），不再依赖闭包 nonlocal。
 
 用法: python tools/check_phase_flow.py [--fix]
 """
@@ -14,8 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "parkies" / "model" / "phases.py"
-BLOCK_HEAD = "阶段数据流（由 AST 提取，反映每个阶段写入的跨阶段共享变量）："
-NEW_HEAD = "阶段数据流（由 AST 提取，反映每个阶段写入的状态字段 StepState）："
+BLOCK_HEAD = "阶段数据流（由 AST 提取，反映每个阶段写入的分组状态字段）："
 HEADER_RE = re.compile(r"^\s*阶段 (\d+)\s+(.*?)（写入 (\d+) 个）\s*$")
 
 
@@ -26,11 +25,13 @@ def _phase_funcs(tree):
 
 
 def _st_fields(node, store):
+    groups = {arg.arg for arg in node.args.args if arg.annotation
+              and ast.unparse(arg.annotation).endswith("State")}
     out = set()
     for n in ast.walk(node):
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "st":
+        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in groups:
             if isinstance(n.ctx, ast.Store) == store:
-                out.add(n.attr)
+                out.add(f"{n.value.id}.{n.attr}")
     return out
 
 
@@ -72,7 +73,7 @@ def parse_claimed(doc):
 
 
 def render(writes, titles):
-    out = ["    " + NEW_HEAD, ""]
+    out = ["    " + BLOCK_HEAD, ""]
     for i in sorted(writes):
         names = sorted(writes[i])
         title = titles.get(i, "阶段 %d" % i)
@@ -97,7 +98,7 @@ def main() -> int:
     src = TARGET.read_text(encoding="utf-8-sig")
     tree = ast.parse(src)
     ph, writes, reads = analyze(tree)
-    doc = ast.get_docstring(tree) or ""
+    doc = ast.get_docstring(tree, clean=False) or ""
     claimed, titles = parse_claimed(doc)
     problems = []
     for i in sorted(writes):

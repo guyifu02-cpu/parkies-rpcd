@@ -12,13 +12,12 @@ from parkies.model.constraints.queues import QUEUE_OBS_NORM as _QN, LyapunovQueu
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
 from parkies.core.numeric import vec_str
-from parkies.core.diagnostics import note_failure
+
 
 class ParkIESEnv:
     """Park IES environment with Lyapunov-guided DDPG for staged GES coordination.
 
-    P0 default: HVAC-BES generalized storage + electric-carbon coupling.
-    EV blocks are disabled unless cfg.ev_enabled=True.
+    HVAC, BES and the optional heterogeneous EV fleet share a dispatch step.
     """
     def __init__(self, cfg):
         """环境初始化：构建配置、物理设备（风机/BES/EV 车队/碳模型）、虚拟队列与各类诊断计数器。
@@ -29,9 +28,9 @@ class ParkIESEnv:
         # ---- 扩展：用户热舒适偏好随机化（opt-in；默认关闭） ----
         # 不同用户/楼栋的舒适区间存在个性化差异：对上下限做小幅正态扰动。
         # 依据专家意见：原模型假设舒适区间固定，未刻画用户偏好的随机性。
-        _pref_sig = float(getattr(cfg, "hvac_pref_sigma", 0.0) or 0.0)
+        _pref_sig = float(cfg.hvac_pref_sigma or 0.0)
         if _pref_sig > 0.0:
-            _hb = getattr(cfg, "behavior_seed", None)
+            _hb = cfg.behavior_seed
             _hbase = int(_hb) if _hb is not None else int(
                 cfg.scenario_seed or cfg.seed
             )
@@ -66,7 +65,7 @@ class ParkIESEnv:
         self.carbon_ledger = CarbonLedger(cfg)
         self.carbon = CarbonModel(cfg)
         self.gsaom = UnifiedGSAOM(self)
-        T = cfg.horizon; t = np.arange(T)
+        T = cfg.horizon
         rng = np.random.default_rng(cfg.scenario_seed if cfg.scenario_seed is not None else cfg.seed)
         ws = rng.weibull(2.0, size=T) * 6.8
         self.wt_power = np.array([self.wt.power(v) for v in ws])
@@ -77,103 +76,8 @@ class ParkIESEnv:
             self.wt_power = self.wt_power * 0.60
         self.wt_power = np.clip(self.wt_power, 0.0, max(float(cfg.wt_rated), 1.0))
         self.mu_grid_profile = self._make_external_mu_profile(T)
-        # Type-specific driving energy.  The old code stored a single total
-        # driving profile and subtracted it from every EV type, effectively
-        # counting the same trip demand multiple times.  PCD-LyDDPG uses a
-        # per-type drive profile consistent with heterogeneous EV behavior.
-        self.ev_drive_by_type = np.zeros((self.ev.n_types, T), dtype=float)
-        for _i, _typ in enumerate(self.ev.types):
-            _name = str(_typ[0]).lower(); _cap = float(_typ[1]) * float(_typ[2])
-            if "private" in _name:
-                self.ev_drive_by_type[_i, (t>=7)&(t<9)] = 0.080 * _cap
-                self.ev_drive_by_type[_i, (t>=17)&(t<19)] = 0.070 * _cap
-            elif "taxi" in _name:
-                self.ev_drive_by_type[_i, (t>=8)&(t<11)] = 0.045 * _cap
-                self.ev_drive_by_type[_i, (t>=14)&(t<18)] = 0.060 * _cap
-            elif "bus" in _name:
-                self.ev_drive_by_type[_i, (t>=6)&(t<9)] = 0.035 * _cap
-                self.ev_drive_by_type[_i, (t>=16)&(t<20)] = 0.045 * _cap
-            else:  # logistics / other fleets
-                self.ev_drive_by_type[_i, (t>=7)&(t<11)] = 0.060 * _cap
-                self.ev_drive_by_type[_i, (t>=15)&(t<17)] = 0.040 * _cap
+        self.ev_avail, self.ev_drive_by_type = _ev_res.mobility_profiles(cfg, self.ev)
         self.ev_drive = self.ev_drive_by_type.sum(axis=0)
-        self.ev_avail = np.zeros((self.ev.n_types, T), dtype=bool)
-        if self.ev.n_types > 0:
-            # Default plug-in windows for the four original heterogeneous EV types.
-            for _t in range(T):
-                if self.ev.n_types > 0:
-                    self.ev_avail[0, _t] = (_t>=20 or _t<7) or (_t>=9 and _t<17)
-                if self.ev.n_types > 1:
-                    self.ev_avail[1, _t] = (_t>=11 and _t<13)
-                if self.ev.n_types > 2:
-                    self.ev_avail[2, _t] = (_t>=22 or _t<5) or (_t>=10 and _t<14)
-                if self.ev.n_types > 3:
-                    self.ev_avail[3, _t] = (_t>=18 or _t<8)
-                for _i in range(4, self.ev.n_types):
-                    self.ev_avail[_i, _t] = True
-
-        # ---- 扩展：EV 出行链三联参数蒙特卡洛（opt-in；默认关闭，不影响原有结果） ----
-        # 依据文献（杨哲/钱学尧）：EV 行为不确定性由三个随机参数刻画
-        #   ① 起始充电时刻（到达/离开窗口偏移）
-        #   ② 初始 SOC
-        #   ③ 日行驶里程（决定日行驶能耗）
-        if bool(cfg.ev_stochastic) and self.ev.n_types > 0:
-            _beh = getattr(cfg, "behavior_seed", None)
-            _base_seed = int(_beh) if _beh is not None else int(
-                cfg.scenario_seed or cfg.seed
-            )
-            _srng = np.random.default_rng(_base_seed * 7919 + 13)
-            _sig = float(cfg.ev_arrival_sigma)
-            _p_no = float(cfg.ev_no_trip_prob)
-            _p_early = float(cfg.ev_early_return_prob)
-            _soc_sig = float(cfg.ev_soc_sigma)
-            # 日行驶里程：按「相对基准的比例」扰动（ev_mileage_sigma），
-            # sigma=0 表示需求总量完全不扰动，只做时序重排
-            _sig_mile = float(getattr(cfg, "ev_mileage_sigma", 0.0))
-            for _i, _typ in enumerate(self.ev.types):
-                _name = str(_typ[0]).lower()
-                # ① 起始充电时刻：到达/离开窗口整体偏移（正态，小时）
-                _shift = int(round(_srng.normal(0.0, _sig)))
-                if _shift:
-                    # 可用窗口与行驶能耗曲线必须同步平移：
-                    # 晚归的车同样晚走，否则会出现"可用却在行驶"的不一致。
-                    self.ev_avail[_i] = np.roll(self.ev_avail[_i], _shift)
-                    self.ev_drive_by_type[_i, :] = np.roll(
-                        self.ev_drive_by_type[_i, :], _shift
-                    )
-                # ①' 当日不出车 / 提前返场
-                _u = float(_srng.random())
-                if _u < _p_no:
-                    self.ev_avail[_i] = np.ones(self.ev_avail.shape[1], dtype=bool)
-                elif _u < _p_no + _p_early:
-                    self.ev_avail[_i] = self.ev_avail[_i] | np.ones(
-                        self.ev_avail.shape[1], dtype=bool
-                    )
-                # ③ 日行驶里程 → 按比例缩放日行驶能耗（仅小幅波动，保持需求总量近似守恒）
-                if _sig_mile > 0:
-                    _lo, _hi = 1.0 - 3.0 * _sig_mile, 1.0 + 3.0 * _sig_mile
-                    _ratio = float(np.clip(1.0 + _srng.normal(0.0, _sig_mile), _lo, _hi))
-                else:
-                    _ratio = 1.0
-                if _ratio != 1.0:
-                    self.ev_drive_by_type[_i, :] *= _ratio
-            # ② 初始 SOC（围绕基准值做截断正态扰动）；
-            #    若车型带 trip-chain 基准 SOC，则在其附近按 Beta 形状重新抽样
-            try:
-                # soc_init 存的是各车型的初始电量（kWh），不是 0~1 比例：
-                # 按车型容量 (count x capacity) 的 [5%, 98%] 区间裁剪
-                _soc0 = list(getattr(self.ev, "soc_init", []))
-                _caps = [float(tp[1]) * float(tp[2]) for tp in self.ev.types]
-                self.ev.soc_init = [
-                    float(np.clip(float(s0) * (1.0 + _srng.normal(0.0, _soc_sig)),
-                                  0.05 * c, 0.98 * c))
-                    for s0, c in zip(_soc0, _caps)
-                ]
-            except Exception:
-                note_failure(self, "model.env.__init__")
-                pass
-            # 日行驶能耗汇总同步更新（保持与 ev_drive 一致）
-            self.ev_drive = self.ev_drive_by_type.sum(axis=0)
         from sklearn.cluster import KMeans
         self.use_clusters = hasattr(cfg,"n_clusters") and 0 < cfg.n_clusters < cfg.n_buildings
         if self.use_clusters:
@@ -304,8 +208,7 @@ class ParkIESEnv:
             ev_cap += max(st.cap, 1.0)
             ev_gap += max(0.0, st.service_deficit)
             ev_v2g += max(0.0, st.v2g_margin)
-            if st.available and st.urgent_deficit > 1e-9:
-                ev_must += min(st.p_ch, st.urgent_deficit / max(self.ev.eta_ch * cfg.dt, 1e-6))
+            ev_must += st.required_kw(self.ev.eta_ch, cfg.dt, st.urgent_deficit)
         load_ref = max(base + hvac + ev_must, 1.0)
         grid_cap = max(self._grid_import_cap(k), 1.0)
         return [
@@ -327,7 +230,7 @@ class ParkIESEnv:
 
 
     def _coord_signal(self, signal) -> dict:
-        """RPCD 标量归一化（实现见 coordination/rpcd.py）。"""
+        """RPCD 标量归一化（实现见 coordination/signals.py）。"""
         from parkies.model.coordination.signals import normalize
         return normalize(signal)
 
@@ -480,7 +383,7 @@ class ParkIESEnv:
         that raw DRL baselines remain strict baselines.
         """
         cfg = self.cfg
-        active = bool(cfg.gsaom_enabled)
+        active = bool(cfg.gsaom_enabled and cfg.ly_safety_layer)
         if bool(cfg.gsaom_apply_to_lyapunov_only):
             active = active and bool(cfg.lyapunov_enabled)
         return bool(active)
