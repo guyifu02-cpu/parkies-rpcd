@@ -22,15 +22,18 @@
 ## 目录
 
     main.py              CLI 入口
-    params.py            实验全局参数（回合数、种子、方法清单）
+    specs/methods.py     实验全局参数（回合数、种子、方法清单）
     specs/               场景与扫描规格定义
     experiments.py       16 个实验的声明与执行
     parkies/
       core/              数值工具（无内部依赖）
       model/             物理模型与 MDP
-        config/          物理、控制、实验协议参数
+        config/          十个配置域及兼容旧实验的字段入口
         env.py           环境骨架：reset / _state / step
-        phases.py        一步调度的 13 个阶段
+        phases.py        编排单步调度的 13 个阶段
+        dispatch.py      动作解码、资源协调、安全投影与执行
+        reward.py        即时基线与漂移目标的成本分项
+        step_info.py     按既定列序生成单步诊断
         phases_state.py  动作、资源、碳、队列、奖励和审计状态
         physics/         碳、设备、广义储能包络
         resources/       BES / EV / HVAC 资源模型
@@ -45,6 +48,8 @@
     docs/参数手册.md     配置字段说明
 
 ## 调度与实验协议
+
+本仓库第四章的默认实验每天执行 24 步，每小时根据最新状态决策一次。第三章的 15 分钟日内滚动求解器采用不同的时段和预测窗口。两章对比、A3 场景重复问题与复现实验见 [模块化与时间尺度](docs/模块化与时间尺度.md)。
 
 启用 EV 时，RPCD-LyDDPG 的六维动作依次表示 HVAC 蓄能与释放、BES 充放电、EV 弹性充电与 V2G 预算。关闭 EV 后保留前四维。普通 DRL 基线使用直接物理动作。以 `cfg.action_dim` 为准，`env.step` 要求一维有限向量，并把数值裁剪至 [-1, 1]。
 
@@ -66,6 +71,7 @@
     python tools/run_gates.py                # 全部必跑检查
     python tools/run_gates.py --fast         # 静态检查
     python tools/check_scenarios.py          # 逐实验场景运行 24 小时
+    python tools/find_duplicate_specs.py --active  # 按默认实验检查重复设置
     python tools/regression.py verify        # 当前六组回归探针
     python tools/regression.py verify --historical  # 对比旧版结果，存在差异时返回非零
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import random
+import warnings
 from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
 import numpy as np
 import torch
 
-from parkies.model.config import CampusConfig
+from parkies.model.config import CampusConfig, DEFAULTS, FIELD_DOMAIN, DOMAINS
 from parkies.model.env import ParkIESEnv
 from parkies.model.config.meta import DERIVED
 from parkies.model.config.constants import CONSTANT_FIELDS
@@ -105,7 +106,7 @@ _LABELS = frozenset({
 _MODEL_OPTIONS = frozenset({
     "carbon_hourly_quota", "carbon_price_high", "carbon_price_low", "ev_asym_pen_w",
     "ev_core_asym_keep", "ev_core_dissat_keep", "ev_core_opp_keep", "ev_core_recover_keep",
-    "ev_core_service_keep", "ev_price_signal_mult", "ev_teacher_v2g_margin",
+    "ev_core_service_keep", "ev_teacher_v2g_margin",
     "ev_v2g_recover_margin_default_unlocked", "ev_v2g_recover_margin_effective",
     "wt_cut_in", "wt_cut_out", "wt_rated_wind",
 })
@@ -144,7 +145,9 @@ _AGENT_OPTIONS = frozenset({
     "safe_bc_warmup_steps",
     "safe_bc_zero_margin",
 })
-_OPTIONAL_KEYS = _LABELS | _MODEL_OPTIONS | _AGENT_OPTIONS
+# 旧脚本的价格奖励乘数一直乘在固定零项上。保留导入兼容性并明确提示。
+_DEPRECATED_KEYS = frozenset({"ev_price_signal_mult"})
+_OPTIONAL_KEYS = _LABELS | _MODEL_OPTIONS | _AGENT_OPTIONS | _DEPRECATED_KEYS
 
 
 def set_global_seed(seed: int) -> None:
@@ -153,6 +156,19 @@ def set_global_seed(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+def _disable_coordination(cfg):
+    """基线在合并覆盖项前设置默认值，严格协议在合并后再次锁定。"""
+    cfg.marginal_ges_coord_enabled = False
+    cfg.unified_ges_coord_enabled = False
+    cfg.aggregate_resource_action = False
+    cfg.include_subsidy_action = False
+    cfg.long_term_service_projector = False
+    cfg.ev_deadline_recoverability_guard = False
+    cfg.ev_v2g_deadline_aware = False
+    cfg.bes_recoverability_guard = False
+    cfg.bes_recoverability_lite = False
+
 
 def make_cfg(
     seed: int,
@@ -165,19 +181,36 @@ def make_cfg(
 
     输入：seed 与实验 overrides（含 lyapunov/safety 开关）
     结构：
-    1. ModelCfg（物理参数）+ RLCfg（算法参数）
+    1. 加载十个配置域的默认值
     2. 应用 overrides（含场景修饰 _apply_env_experiment_modifiers）
     3. 组装 CampusConfig 并做一致性校验
     输出：CampusConfig
 
     """
-    fields = CampusConfig.__dataclass_fields__
-    keys = set(overrides or {})
+    # 支持 {"ev": {"ev_enabled": True}} 和原有扁平写法，两者共用冻结与派生量校验。
+    flat = {}
+    for name, value in (overrides or {}).items():
+        if name in DOMAINS:
+            if not isinstance(value, dict):
+                raise ValueError(f"Expected a mapping for {name}")
+            for field, item in value.items():
+                if FIELD_DOMAIN.get(field) != name or field in flat:
+                    raise ValueError(f"Unknown or duplicate field {name}.{field}")
+                flat[field] = item
+        elif name in flat:
+            raise ValueError(f"Duplicate field {name}")
+        else:
+            flat[name] = value
+    overrides = flat
+    fields = DEFAULTS
+    keys = set(overrides)
+    for name in _DEPRECATED_KEYS.intersection(keys):
+        warnings.warn(f"{name} 已停用，对奖励没有影响", FutureWarning, stacklevel=2)
     invalid = (keys - fields.keys() - _OPTIONAL_KEYS) | keys.intersection(DERIVED)
     if invalid:
         raise ValueError(f"未知或派生的配置字段 {sorted(invalid)}")
     # Merge raw values first. The constructor expands templates exactly once.
-    cfg = SimpleNamespace(**{k: f.default for k, f in fields.items()})
+    cfg = SimpleNamespace(**fields)
     cfg.seed = seed
     for k, v in FINAL_BASE_OVERRIDES.items():
         # Keep behavior: carbon_cost_scale follows cfg.cost_scale.
@@ -194,15 +227,7 @@ def make_cfg(
     # model and raw aggregate mapping, which is the fair comparison for a
     # Lyapunov long-term-constraint method.
     if not bool(lyapunov_enabled):
-        cfg.marginal_ges_coord_enabled = False
-        cfg.unified_ges_coord_enabled = False
-        cfg.aggregate_resource_action = False
-        cfg.include_subsidy_action = False
-        cfg.long_term_service_projector = False
-        cfg.ev_deadline_recoverability_guard = False
-        cfg.ev_v2g_deadline_aware = False
-        cfg.bes_recoverability_guard = False
-        cfg.bes_recoverability_lite = False
+        _disable_coordination(cfg)
         cfg.hvac_esoc_interior_guard = False
         # Keep baselines as raw actor + physical safety only.  These flags are
         # disabled for audit clarity even though the raw-safety path does not call
@@ -240,17 +265,7 @@ def make_cfg(
         # Lyapunov/RPCD/long-term-service mechanisms.  This block is applied
         # *after* experiment overrides so E1/E2/E8 cannot accidentally turn the
         # proposed mechanism back on for baselines.
-        cfg.marginal_ges_coord_enabled = False
-        cfg.unified_ges_coord_enabled = False
-        # Baselines use the conventional direct physical action space rather
-        # than the proposed 6D generalized-storage aggregate action interface.
-        cfg.aggregate_resource_action = False
-        cfg.include_subsidy_action = False
-        cfg.long_term_service_projector = False
-        cfg.ev_deadline_recoverability_guard = False
-        cfg.ev_v2g_deadline_aware = False
-        cfg.bes_recoverability_guard = False
-        cfg.bes_recoverability_lite = False
+        _disable_coordination(cfg)
         if bool(cfg.baseline_disable_hvac_interior_guard):
             cfg.hvac_esoc_interior_guard = False
 
@@ -391,7 +406,7 @@ def _apply_env_experiment_modifiers(env: ParkIESEnv) -> ParkIESEnv:
             base = np.asarray(data["base"], dtype=float)
             data["base"] = np.clip(base * (1.0 + rng.normal(0.0, lv, size=base.shape)), 0.0, None)
 
-    if cfg.exp_ev_mobility_stress and cfg.ev_types == CampusConfig.__dataclass_fields__["ev_types"].default:
+    if cfg.exp_ev_mobility_stress and cfg.ev_types == DEFAULTS["ev_types"]:
         # E4 supplies its own stressed fleet. Apply the generic reduction only to the default fleet.
         lv = float(cfg.exp_stress_level)
         scale = max(0.0, 1.0 - 0.35 * lv)

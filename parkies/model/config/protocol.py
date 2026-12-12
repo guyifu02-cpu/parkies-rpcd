@@ -1,23 +1,34 @@
-# -*- coding: utf-8 -*-
+"""实验协议与场景配置。"""
 from __future__ import annotations
-
-"""实验协议参数：种子、回合、检查点、评测节奏。"""
 
 from dataclasses import dataclass
 
 
-@dataclass
-class ProtocolCfg:
-    """实验协议参数（种子、回合、检查点、评测节奏）。"""
+@dataclass(slots=True)
+class ExperimentConfig:
+    """时域、种子、消融和对照协议。"""
 
+    horizon: int = 24
+    dt: float = 1.0
+    scenario_name: str = "normal"
+    aggregate_resource_action: bool = True
+    baseline_basic_state: bool = False
+    baseline_drop_rpcd_state: bool = True
+    baseline_strict_physical_only: bool = False
+    baseline_hvac_neutral_start: bool = True
+    baseline_disable_comfort_projection: bool = False
+    baseline_direct_physical_hvac_action: bool = False
+    baseline_disable_ev_asym_pen: bool = False
+    baseline_disable_hvac_interior_guard: bool = True
+    state_dim: int = 0
+    action_dim: int = 9
+    baseline_disable_reward_shaping: bool = True
+    baseline_disable_ev_terminal_penalty: bool = False
+    baseline_disable_ev_safety_reward: bool = True
+    baseline_disable_bes_terminal_penalty: bool = True
+    late_window_grid_cap: float = 1900.0
     seed: int = 0
-
-    # Randomness is disentangled: seed controls training/exploration; scenario_seed
-    # controls weather, wind and demand profiles.  This makes multi-seed stability
-    # a training-stability test rather than a different-day test.
     scenario_seed: int | None = 2026
-
-    # 场景扰动和资源消融。算法超参由各 agent 的 Config 持有。
     exp_source_noise: bool = False
     exp_base_noise: bool = False
     exp_carbon_up: bool = False
@@ -36,7 +47,5 @@ class ProtocolCfg:
     exp_price_shift_hours: int = 0
     exp_stress_level: float = 0.0
     exp_price_scale: float = 1.0
-    ev_mileage_sigma: float = 0.0
-    hvac_pref_sigma: float = 0.0
     behavior_seed: int | None = None
     baseline_keep_long_term_projector: bool = False

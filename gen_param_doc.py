@@ -13,14 +13,15 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from collections import Counter, defaultdict
 
-from parkies.model.config.meta import DERIVED, FAMILIES, STRUCTURED, FAMILY_UNITS
+from parkies.model.config import DOMAINS, FIELD_DOMAIN
+from parkies.model.config.meta import is_derived, FAMILIES, STRUCTURED, FAMILY_UNITS
 
 ROOT = pathlib.Path(__file__).resolve().parent
 CFG_DIR = ROOT / "parkies" / "model" / "config"
 CFG_FILES = [CFG_DIR / "plant.py", CFG_DIR / "control.py", CFG_DIR / "protocol.py"]
 OUT = ROOT / "docs" / "参数手册.md"
 
-SRC_FILES = [p for p in (ROOT / "parkies").rglob("*.py")] + [ROOT / "experiments.py"]
+SRC_FILES = sorted((ROOT / "parkies").rglob("*.py")) + [ROOT / "experiments.py"]
 
 
 def fields_of(path: pathlib.Path):
@@ -39,7 +40,7 @@ def fields_of(path: pathlib.Path):
 
 def usages(name: str, texts):
     pat = re.compile(
-        rf"\bcfg\.{re.escape(name)}\b"
+        rf"\bcfg\.(?:[a-z]+\.)?{re.escape(name)}\b"
         rf"|getattr\(\s*[\w.]*cfg\s*,\s*['\"]{re.escape(name)}['\"]"
     )
     hits = []
@@ -81,12 +82,22 @@ def main() -> int:
         f"由 `gen_param_doc.py` 自动生成，共 **{len(rows)}** 个参数，分 **{len(FAMILIES)}** 个语义族",
         "（族划分见 `parkies/model/config/meta.py`，门禁 `tools/check_config_meta.py`）。",
         "",
-        '* **读取** = 全仓 `cfg.<参数>` / `getattr(cfg, "<参数>")` 的出现次数；',
-        "* **主要位置** 取前 3 个文件；",
-        "* **未被读取** 的参数很可能是历史遗留，可以考虑删除；",
-        "* 带**派生**标记的字段由运行时填写，实验不得覆盖。",
+        "## 配置入口",
         "",
-        "## 总览",
+        "使用分组属性或原有扁平字段可以访问同一参数。`cfg.flat_values()` 可列出全部登记值。",
+        "",
+        "| 分组 | 配置类型 | 参数数 | 职责 |",
+        "|---|---|---|---|",
+    ]
+    counts = Counter(FIELD_DOMAIN.values())
+    for key, cls in DOMAINS.items():
+        lines.append(f"| `cfg.{key}` | `{cls.__name__}` | {counts[key]} | {cls.__doc__} |")
+    lines += [
+        "",
+        "## 语义族总览",
+        "",
+        "读取列统计模型及实验脚本中通过 cfg 访问该字段的代码行，包括分组属性和 getattr。"
+        "主要位置列出出现次数最多的三个文件。动态访问可能未被识别。派生字段由运行时填写。",
         "",
         "| 族 | 参数数 | 未使用 | 单位 |",
         "|---|---|---|---|",
@@ -103,13 +114,13 @@ def main() -> int:
         rs = by_fam.get(g, [])
         if not rs:
             continue
-        lines += ["", f"## {g}", "", "| 参数 | 默认值 | 单位 | 读取 | 主要位置 | 注释 |", "|---|---|---|---|---|---|"]
+        lines += ["", f"## {g}", "", "| 参数 | 分组 | 默认值 | 单位 | 读取 | 主要位置 | 注释 |", "|---|---|---|---|---|---|---|"]
         for r in sorted(rs, key=lambda x: (-x["n"], x["name"])):
             d = r["default"].replace("|", "\\|")[:22]
             cm = r["comment"].replace("|", "\\|")[:40]
-            if r["name"] in DERIVED:
+            if is_derived(r["name"]):
                 cm = ("派生：" + cm).strip("：")
-            lines.append(f"| `{r['name']}` | `{d}` | {r['unit']} | {r['n']} | {r['where']} | {cm} |")
+            lines.append(f"| `{r['name']}` | {FIELD_DOMAIN[r['name']]} | `{d}` | {r['unit']} | {r['n']} | {r['where']} | {cm} |")
 
     if STRUCTURED:
         lines += ["", "## 结构化字段（元组/列表的列义）", "", "| 参数 | 元组长度 | 每列含义 |", "|---|---|---|"]

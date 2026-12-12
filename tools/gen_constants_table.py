@@ -78,7 +78,7 @@ def compute_constants() -> tuple[set, set]:
           且 运行时扫描(238 个实验用例的 overrides 里从未出现)。
     """
     cfg = CampusConfig()
-    fields = {k for k in vars(cfg) if not k.startswith("_")}
+    fields = set(cfg.flat_values())
     src = "\n".join(p.read_text(encoding="utf-8-sig", errors="ignore") for p in SCAN_TARGETS)
     static_knobs = {k for k in fields if re.search(rf"[\"']?{re.escape(k)}[\"']?\s*[=:]", src)}
     try:
@@ -120,7 +120,7 @@ def render_doc(constants: set) -> str:
     for name in sorted(constants):
         by_family[field_family(name)].append(name)
 
-    total = len([k for k in vars(cfg) if not k.startswith("_")])
+    total = len(cfg.flat_values())
     out = [
         "# 模型常数表\n\n",
         f"> 由 `tools/gen_constants_table.py` 生成 · 共 **{len(constants)}** 个模型常量"

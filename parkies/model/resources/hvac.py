@@ -5,6 +5,8 @@ from typing import Any, Tuple
 
 import numpy as np
 
+from parkies.model.config import BuildingConfig, HVACConfig
+
 
 def _hvac_neutral_baseline_sum(env, t: int) -> float:
     """Neutral HVAC power used only for RPCD net-renewable adequacy.
@@ -24,6 +26,21 @@ def _hvac_neutral_baseline_sum(env, t: int) -> float:
 # ======================================================================
 # HVAC 聚合（原 ges.GeneralizedStorageMetrics，已并入本模块）
 # ======================================================================
+
+def operating_schedule(cfg: HVACConfig, hour, work, outdoor, chi, tmin, tmax):
+    """按钟点选择第一个匹配段，未覆盖时使用工作日默认值。"""
+    for start, stop, enabled, comfort, minimum in cfg.hvac_schedule:
+        if start <= hour < stop:
+            break
+    else:
+        enabled = comfort = True
+        minimum = cfg.hvac_min_ratio_work + cfg.hvac_min_work_extra * work
+    margin = cfg.hvac_free_cooling_margin
+    if comfort and ((chi < 0 and outdoor < tmin[0] - margin)
+                    or (chi > 0 and outdoor > tmax[0] + margin)):
+        minimum = 0.0
+    return enabled, comfort, minimum
+
 
 def comfort_bounds(env: Any, t: int) -> Tuple[np.ndarray, np.ndarray]:
     d = env.data
@@ -87,6 +104,25 @@ def cluster_reduce(env: Any, values: np.ndarray, how: str = "mean") -> np.ndarra
 def cluster_mean(env: Any, values: np.ndarray) -> np.ndarray:
     return cluster_reduce(env, values, "mean")
 
+def free_temperature(cfg: BuildingConfig, temp, outdoor, internal):
+    """无暖通功率时的下一步室温，供基线、投影与实际热平衡共用。"""
+    inertia = np.asarray(cfg.thermal_a)
+    return inertia * temp + (1.0 - inertia) * outdoor + np.asarray(cfg.internal_gain_b) * internal
+
+
+def adjusted_comfort_band(cfg: HVACConfig, cooling: bool, price, tmin, tmax):
+    """预冷或预热放宽储能一侧的温度约束，释放期则放宽相反一侧。"""
+    if price < 0.45:
+        phase, width = "precool", cfg.gta_precool_temp
+    elif price > 0.95:
+        phase, width = "release", cfg.gta_release_temp
+    else:
+        return "normal", tmin, tmax
+    if cooling == (phase == "precool"):
+        return phase, tmin - width, tmax
+    return phase, tmin, tmax + width
+
+
 def comfort_neutral_baseline_power(env: Any, t: int, tmin: np.ndarray, tmax: np.ndarray) -> np.ndarray:
     """Baseline HVAC power that approximately keeps next temperature near comfort middle.
 
@@ -98,9 +134,7 @@ def comfort_neutral_baseline_power(env: Any, t: int, tmin: np.ndarray, tmax: np.
     d = env.data
     tt = min(t, cfg.horizon - 1)
     target = 0.5 * (np.asarray(tmin, dtype=float) + np.asarray(tmax, dtype=float))
-    pred_no = (cfg.thermal_a * env.temp
-               + (1.0 - cfg.thermal_a) * d["tout"][tt]
-               + cfg.internal_gain_b * d["internal"][:, tt])
+    pred_no = free_temperature(cfg.building, env.temp, d["tout"][tt], d["internal"][:, tt])
     denom = float(cfg.thermal_chi) * cfg.hvac_b
     # T_next = pred_no + chi*b*P => P = (target - pred_no)/(chi*b)
     p = (target - pred_no) / np.where(np.abs(denom) < 1e-9, np.sign(denom) * 1e-9 + 1e-9, denom)
@@ -174,9 +208,7 @@ def _apply_hvac_active_storage(env, t: int, hr_b, *, bs: float, pv: float, wt: f
     cfg = env.cfg
     diag = {"hvac_coord_delta_kw": 0.0, "hvac_esoc_target_mean": 0.0, "hvac_esoc_mean": 0.0}
     hr_b = np.asarray(hr_b, dtype=float).copy()
-    if (not hvac_enabled) or (not bool(cfg.coord_hvac_enabled)):
-        return _project_hvac_physical_ratio(env, t, hr_b, hvac_enabled, comfort_on, hvac_min), diag
-    if not bool(cfg.unified_ges_coord_enabled):
+    if not (hvac_enabled and cfg.coord_hvac_enabled and cfg.unified_ges_coord_enabled):
         return _project_hvac_physical_ratio(env, t, hr_b, hvac_enabled, comfort_on, hvac_min), diag
 
     strength = float(cfg.unified_coord_strength)
@@ -207,8 +239,7 @@ def _apply_hvac_active_storage(env, t: int, hr_b, *, bs: float, pv: float, wt: f
     # high-ESOC buildings release more cooling.
     pmax = np.maximum(cfg.hvac_p_max, 1e-6)
     hp_new = hr_b.copy() * pmax
-    hr_hi = _project_hvac_physical_ratio(env, t, np.ones_like(hr_b), hvac_enabled, comfort_on, hvac_min)
-    hr_lo = _project_hvac_physical_ratio(env, t, np.zeros_like(hr_b) + hvac_min, hvac_enabled, comfort_on, hvac_min)
+    hr_lo, hr_hi = ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
     for ci in range(len(adj_c)):
         mask = (env.cl == ci)
         if np.sum(mask) <= 0:
@@ -270,8 +301,8 @@ def _hvac_actor_intent_to_ratio(env, t: int, hvac_action, hvac_enabled: bool = T
     except Exception:
         base = np.zeros(n_b, dtype=float)
     pmax = np.maximum(cfg.hvac_p_max, 1e-6)
-    lo = _project_hvac_physical_ratio(env, t, np.zeros(n_b) + float(hvac_min), hvac_enabled, comfort_on, hvac_min) * pmax
-    hi = _project_hvac_physical_ratio(env, t, np.ones(n_b), hvac_enabled, comfort_on, hvac_min) * pmax
+    low, high = ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
+    lo, hi = low * pmax, high * pmax
     hp = np.clip(base, lo, hi)
     for ci in range(n_cl):
         mask = (env.cl == ci)
@@ -291,53 +322,59 @@ def _hvac_actor_intent_to_ratio(env, t: int, hvac_action, hvac_enabled: bool = T
     return np.clip(hp / pmax, 0.0, 1.0)
 
 
-def _project_hvac_physical_ratio(env, t: int, hr_b, hvac_enabled: bool = True,
-                                 comfort_on: bool = True, hvac_min: float = 0.0):
-    """Project building-level HVAC ratios to physical/comfort feasibility only.
-
-    v7.3 keeps the lower layer as a *lite physical safety* layer.  Economic,
-    carbon and inter-storage coordination are handled by the GES coordinator.
-
-    """
-    cfg = env.cfg
-    hr_b = np.asarray(hr_b, dtype=float).reshape(-1)
-    if hr_b.size != cfg.n_buildings:
-        hr_b = np.resize(hr_b, cfg.n_buildings)
-    if not hvac_enabled:
-        return np.zeros(cfg.n_buildings, dtype=float)
-    hr_b = np.clip(hr_b, max(float(hvac_min), 0.0), 1.0)
-    # Strict raw-DRL baselines keep only physical HVAC clipping.  The
-    # temperature/comfort projection below belongs to the proposed safety
-    # control layer and should not be inherited by DDPG/TD3/SAC baselines.
-    if (bool(cfg.baseline_strict_physical_only)
-            and bool(cfg.baseline_disable_comfort_projection)):
-        return np.clip(hr_b, 0.0, 1.0)
-    if not bool(cfg.ly_safety_layer) or not comfort_on:
-        return np.clip(hr_b, 0.0, 1.0)
-
-    d = env.data
-    tt = min(int(t), cfg.horizon - 1)
-    pred_no = (cfg.thermal_a * env.temp
-               + (1.0 - cfg.thermal_a) * d["tout"][tt]
-               + cfg.internal_gain_b * d["internal"][:, tt])
-    if d["work"][tt] > 0.5:
-        tmin = cfg.temp_min_work.copy(); tmax = cfg.temp_max_work.copy()
+def comfort_ratio_bounds(cfg: HVACConfig, cooling: bool, pred_no, tmin, tmax):
+    """按楼栋独立求物理功率比边界。不可达时将上下界合并到中点。"""
+    gain = np.maximum(cfg.hvac_b, 1e-6)
+    if cooling:
+        lower, upper = pred_no - tmax, pred_no - tmin
     else:
-        tmin = cfg.temp_min_off.copy(); tmax = cfg.temp_max_off.copy()
-    if float(cfg.thermal_chi) < 0:
-        hp_lower = np.maximum(0.0, (pred_no - tmax) / np.maximum(cfg.hvac_b, 1e-6))
-        hp_upper = np.maximum(0.0, (pred_no - tmin) / np.maximum(cfg.hvac_b, 1e-6))
-    else:
-        hp_lower = np.maximum(0.0, (tmin - pred_no) / np.maximum(cfg.hvac_b, 1e-6))
-        hp_upper = np.maximum(0.0, (tmax - pred_no) / np.maximum(cfg.hvac_b, 1e-6))
-    hp_upper = np.minimum(cfg.hvac_p_max, hp_upper)
-    lo = np.clip(hp_lower / np.maximum(cfg.hvac_p_max, 1e-6), 0.0, 1.0)
-    hi = np.clip(hp_upper / np.maximum(cfg.hvac_p_max, 1e-6), 0.0, 1.0)
+        lower, upper = tmin - pred_no, tmax - pred_no
+    hp_lower = np.maximum(0.0, lower / gain)
+    hp_upper = np.minimum(cfg.hvac_p_max, np.maximum(0.0, upper / gain))
+    pmax = np.maximum(cfg.hvac_p_max, 1e-6)
+    lo = np.clip(hp_lower / pmax, 0.0, 1.0)
+    hi = np.clip(hp_upper / pmax, 0.0, 1.0)
     bad = lo > hi
     if np.any(bad):
         mid = 0.5 * (lo[bad] + hi[bad])
-        lo[bad] = mid; hi[bad] = mid
-    return np.clip(hr_b, lo, hi)
+        lo[bad] = hi[bad] = mid
+    return lo, hi
+
+
+def physical_ratio_bounds(env, t: int, comfort_on: bool):
+    cfg = env.cfg
+    raw = cfg.baseline_strict_physical_only and cfg.baseline_disable_comfort_projection
+    if raw or not cfg.ly_safety_layer or not comfort_on:
+        return 0.0, 1.0
+    k = min(int(t), cfg.horizon - 1)
+    pred = free_temperature(cfg.building, env.temp, env.data["tout"][k], env.data["internal"][:, k])
+    tmin, tmax = comfort_bounds(env, k)
+    return comfort_ratio_bounds(cfg.hvac, cfg.thermal_chi < 0, pred, tmin, tmax)
+
+
+def ratio_limits(env, t, enabled, comfort_on, hvac_min):
+    """只预测一次热平衡，返回最小和最大请求分别投影后的楼栋比例。"""
+    n = env.cfg.n_buildings
+    if not enabled:
+        return np.zeros(n), np.zeros(n)
+    lo, hi = physical_ratio_bounds(env, t, comfort_on)
+    low = np.clip(np.full(n, np.clip(float(hvac_min), 0., 1.)), lo, hi)
+    high = np.clip(np.ones(n), lo, hi)
+    return low, high
+
+
+def _project_hvac_physical_ratio(env, t: int, hr_b, hvac_enabled: bool = True,
+                                 comfort_on: bool = True, hvac_min: float = 0.0):
+    """先限制设备出力，再按实验配置施加舒适投影。"""
+    n = env.cfg.n_buildings
+    if not hvac_enabled:
+        return np.zeros(n, dtype=float)
+    ratio = np.asarray(hr_b, dtype=float).reshape(-1)
+    if ratio.size != n:
+        ratio = np.resize(ratio, n)
+    ratio = np.clip(ratio, max(float(hvac_min), 0.0), 1.0)
+    lo, hi = physical_ratio_bounds(env, t, comfort_on)
+    return np.clip(ratio, lo, hi)
 
 
 def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: int, signal=None):

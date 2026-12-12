@@ -106,8 +106,7 @@ def measure_comfort(temp, cfg) -> float:
                        np.asarray(cfg.temp_min_off, dtype=float))
     t_max = np.minimum(np.asarray(cfg.temp_max_work, dtype=float),
                        np.asarray(cfg.temp_max_off, dtype=float))
-    t = np.asarray(temp, dtype=float)
-    return float(np.sum(np.maximum(t_min - t, 0.0) + np.maximum(t - t_max, 0.0)))
+    return float(np.sum(step_comfort_violation(temp, t_min, t_max)))
 
 
 def step_comfort_violation(temp, t_min, t_max) -> float:
@@ -156,25 +155,25 @@ def constraint_values(row: Mapping[str, Any]) -> Dict[str, float]:
 SITE_MAP = {
     "comfort": {
         "queue": "model/constraints/queues.py ④ HVAC 舒适队列",
-        "reward": "model/phases.py _phase_12 的 fn = mean(cv)/comfort_scale",
+        "reward": "model/reward.py compute_reward 的 comfort = mean(cv)/comfort_scale",
         "guard": "model/constraints/safety.py project_hvac",
         "metric": "metrics/compute/constraints.py ComfortViolation",
     },
     "bes_terminal": {
         "queue": "model/constraints/queues.py ② BES 恢复队列",
-        "reward": "model/phases.py _phase_12 的 obj += 2.0 * st.bes_terminal_dev",
+        "reward": "model/reward.py compute_reward 的 obj += 2.0 * res.bes_terminal_dev",
         "guard": "model/constraints/safety.py project_bes",
         "metric": "metrics/compute/constraints.py BES_FinalSOCDev",
     },
     "ev_service": {
         "queue": "model/constraints/queues.py ③ EV 截止服务队列",
-        "reward": "model/phases.py _phase_12 的 c_terminal * terminal_gap / ev_deadline_cost",
+        "reward": "model/reward.py compute_reward 的 c_terminal * terminal_gap / ev_deadline_cost",
         "guard": "model/constraints/safety.py project_ev",
         "metric": "metrics/compute/constraints.py EV_TerminalGap",
     },
     "carbon": {
         "queue": "model/constraints/queues.py ① 碳预算队列",
-        "reward": "model/phases.py _phase_12 的 st.carbon_obj",
+        "reward": "model/reward.py compute_reward 的 carbon.carbon_obj",
         "guard": "model/constraints/safety.py project_carbon",
         "metric": "metrics/compute/constraints.py CarbonExcess",
     },

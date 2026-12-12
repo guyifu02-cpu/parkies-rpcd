@@ -1,19 +1,58 @@
-# -*- coding: utf-8 -*-
+"""按领域组合配置，提供兼容已有实验的扁平字段访问。"""
 from __future__ import annotations
 
-"""统一配置：物理 / 控制 / 协议三组参数的合并视图，cfg.dt 等旧写法不变。"""
+from dataclasses import dataclass, fields, replace
+from typing import get_type_hints
 
-from dataclasses import dataclass
 import numpy as np
 
-from parkies.model.config.plant import ModelCfg
-from parkies.model.config.control import RLCfg
-from parkies.model.config.protocol import ProtocolCfg
+from .plant import BuildingConfig, HVACConfig, BESConfig, EVConfig, CarbonConfig
+from .control import RPCDConfig, LyapunovConfig, SafetyConfig, RewardConfig
+from .protocol import ExperimentConfig
 
 
-@dataclass
-class CampusConfig(ModelCfg, RLCfg, ProtocolCfg):
-    """统一配置：三组参数的合并视图，`cfg.dt` 等旧写法保持不变。"""
+@dataclass(init=False)
+class CampusConfig:
+    """每个字段只在一个配置域中保存。构造时可传领域对象或传统关键字。"""
+
+    building: BuildingConfig
+    hvac: HVACConfig
+    bes: BESConfig
+    ev: EVConfig
+    carbon: CarbonConfig
+    rpcd: RPCDConfig
+    lyapunov: LyapunovConfig
+    safety: SafetyConfig
+    reward: RewardConfig
+    experiment: ExperimentConfig
+
+    def __init__(self, **values):
+        grouped = {name: {} for name in DOMAINS}
+        for name, value in values.items():
+            if name in DOMAINS:
+                if not isinstance(value, DOMAINS[name]):
+                    raise TypeError(f"{name} requires {DOMAINS[name].__name__}")
+            elif name in FIELD_DOMAIN:
+                grouped[FIELD_DOMAIN[name]][name] = value
+            else:
+                raise TypeError(f"Unknown CampusConfig field {name!r}")
+        for name, cls in DOMAINS.items():
+            # 拷贝调用方的模板，避免扩展操作改写外部传入的对象。
+            instance = replace(values[name], **grouped[name]) if name in values else cls(**grouped[name])
+            setattr(self, name, instance)
+        self.__post_init__()
+
+    def __copy__(self):
+        """浅拷贝保留数组共享语义，修改分组内的标量不会污染原配置。"""
+        result = type(self).__new__(type(self))
+        result.__dict__.update(self.__dict__)
+        for name in DOMAINS:
+            setattr(result, name, replace(getattr(self, name)))
+        return result
+
+    def flat_values(self) -> dict:
+        """返回登记字段的浅拷贝，兼容原实验的扁平键名。"""
+        return {key: getattr(getattr(self, domain), key) for key, domain in FIELD_DOMAIN.items()}
 
     def __post_init__(self):
         """所有覆盖合并后，只从原始模板构造一次建筑参数与动作维度。"""
@@ -36,34 +75,40 @@ class CampusConfig(ModelCfg, RLCfg, ProtocolCfg):
                 raise ValueError(f"{name} must be a non-empty finite template")
             return np.resize(arr, n)
 
-        self.hvac_p_max = _resize_array(self.hvac_p_max, self.n_buildings, "hvac_p_max")
-        self.temp_init = _resize_array(self.temp_init, self.n_buildings, "temp_init")
-        self.temp_min_work = _resize_array(self.temp_min_work, self.n_buildings, "temp_min_work")
-        self.temp_max_work = _resize_array(self.temp_max_work, self.n_buildings, "temp_max_work")
-        self.temp_min_off = _resize_array(self.temp_min_off, self.n_buildings, "temp_min_off")
-        self.temp_max_off = _resize_array(self.temp_max_off, self.n_buildings, "temp_max_off")
-        self.thermal_a = _resize_array(self.thermal_a, self.n_buildings, "thermal_a")
-        self.hvac_b = _resize_array(self.hvac_b, self.n_buildings, "hvac_b")
-        self.internal_gain_b = _resize_array(self.internal_gain_b, self.n_buildings, "internal_gain_b")
-
-        # Seasonal HVAC mode: cooling chi=-1, heating chi=+1.
-        # 制冷/制热由 thermal_chi 符号决定（<0 制冷，>0 制热）；旧 thermal_mode 开关已废弃
-        self.thermal_chi = float(getattr(self, "thermal_chi", -1.0))
-
-        _nq = min(self.n_clusters, self.n_buildings) if self.n_clusters > 0 else self.n_buildings
-        _default_ev_types = type(self).__dataclass_fields__["ev_types"].default
-        if not bool(getattr(self, "ev_enabled", False)):
-            # P0: keep the EV model out of the actor/state/reward loop.  Later EV
-            # experiments can set ev_enabled=True and reuse the same environment.
+        for name in ("hvac_p_max", "temp_init", "temp_min_work", "temp_max_work", "temp_min_off",
+                     "temp_max_off", "thermal_a", "hvac_b", "internal_gain_b"):
+            setattr(self, name, _resize_array(getattr(self, name), self.n_buildings, name))
+        self.thermal_chi = float(self.thermal_chi)
+        if not self.ev_enabled:
             self.ev_types = ()
-        elif len(getattr(self, "ev_types", ()) or ()) == 0:
-            # 启用 EV 时，空配置使用默认异构车队。
-            self.ev_types = _default_ev_types
-        _nev = len(getattr(self, "ev_types", ()) or ())
-        _has_ev = bool(getattr(self, "ev_enabled", False)) and _nev > 0
-        # Action layout.  /P1.2 uses resource-level aggregate actions for
-        # scale generalization: no actor dimension depends on cluster/type count.
-        if bool(getattr(self, "aggregate_resource_action", True)):
-            self.action_dim = 4 + (2 if _has_ev else 0)
+        elif not self.ev_types:
+            self.ev_types = DEFAULTS["ev_types"]
+        n_ev = len(self.ev_types)
+        if self.aggregate_resource_action:
+            self.action_dim = 4 + (2 if n_ev else 0)
         else:
-            self.action_dim = _nq + 1 + (_nev if _has_ev else 0) + (1 if (_has_ev and bool(getattr(self, "include_subsidy_action", True))) else 0)
+            clusters = min(self.n_clusters, self.n_buildings) if self.n_clusters > 0 else self.n_buildings
+            self.action_dim = clusters + 1 + n_ev + int(bool(n_ev and self.include_subsidy_action))
+
+
+def _flat_alias(domain, key):
+    """旧接口和分域接口访问同一个值，避免两份参数不同步。"""
+    def read(cfg):
+        return getattr(getattr(cfg, domain), key)
+
+    def write(cfg, value):
+        setattr(getattr(cfg, domain), key, value)
+
+    return property(read, write)
+
+
+DOMAINS = get_type_hints(CampusConfig)
+FIELD_DOMAIN = {}
+DEFAULTS = {}
+for _domain, _cls in DOMAINS.items():
+    for _field in fields(_cls):
+        if _field.name in FIELD_DOMAIN or hasattr(CampusConfig, _field.name):
+            raise ValueError(f"Duplicate configuration field {_field.name}")
+        FIELD_DOMAIN[_field.name] = _domain
+        DEFAULTS[_field.name] = _field.default
+        setattr(CampusConfig, _field.name, _flat_alias(_domain, _field.name))

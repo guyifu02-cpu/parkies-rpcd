@@ -57,7 +57,6 @@ plt.rcParams.update({
     'ps.fonttype': 42,
 })
 
-METHOD_ORDER = ['RPCD-LyDDPG', 'DDPG', 'TD3', 'SAC', 'PureLyap', 'Simple-MPC', 'Rule']
 COLORS = {'RPCD-LyDDPG':'#1f77b4','DDPG':'#d62728','TD3':'#2ca02c','SAC':'#9467bd','PureLyap':'#ff7f0e','Simple-MPC':'#8c564b','Rule':'#7f7f7f'}
 CONSTRAINT_COLORS = {'Comfort':'#4e79a7','BES':'#f28e2b','EV':'#e15759','Carbon':'#76b7b2'}
 
@@ -86,10 +85,6 @@ def save_all(fig, stem, note=''):
 # 网格样式统一走 pfig.io（E34 自 V34.1 起在运行时也是这一口径）
 style_grid = pfig_io.style_grid
 style_axis = pfig_io.style_axis
-
-def method_key(m):
-    return METHOD_ORDER.index(m) if m in METHOD_ORDER else 999
-
 
 def read_csv_from_zip(inner_path):
     """读一张 CSV：实现见 pfig.io.read_csv_from_root（目录 / zip 都支持）。"""

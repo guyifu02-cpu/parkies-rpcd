@@ -334,3 +334,13 @@ def test_no_silent_guard_failures():
                 if not any("_record_guard_failure" in b for b in body):
                     offenders.append(f"{fn.name}:L{h.lineno} -> {body}")
     assert not offenders, "发现静默失效的守卫分支:\n" + "\n".join(offenders)
+
+
+def test_regression_checkpoint_digest_uses_basename():
+    from tools.regression import _clean, _digest
+
+    first = {"checkpoint": "a/ddpg.pt", "time": 1.0}
+    moved = {"checkpoint": "b/ddpg.pt", "time": 2.0}
+    assert _clean(first) == _clean(moved) == {"checkpoint": "ddpg.pt"}
+    assert _digest(first) == _digest(moved)
+    assert _digest(first) != _digest({"checkpoint": "b/sac.pt"})

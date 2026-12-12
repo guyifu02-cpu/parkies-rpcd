@@ -51,6 +51,15 @@ def _keep(key: str) -> bool:
     return key not in _EXCLUDE_KEYS and not key.endswith("Path")
 
 
+def _comparable_items(metrics):
+    """排除计时和路径字段，检查点仍比较文件名。"""
+    for key, value in sorted(metrics.items()):
+        if _keep(key):
+            if key == "checkpoint" and value:
+                value = Path(value).name
+            yield key, value
+
+
 def _len_or_zero(x) -> int:
     """numpy 数组不能直接用 or 判空，这里显式处理。"""
     return 0 if x is None else int(len(x))
@@ -59,9 +68,7 @@ def _len_or_zero(x) -> int:
 def _clean(metrics: dict) -> dict:
     """只保留可比对的标量字段。"""
     out: dict = {}
-    for k, v in sorted(metrics.items()):
-        if not _keep(k):
-            continue
+    for k, v in _comparable_items(metrics):
         if isinstance(v, (bool, np.bool_)):
             out[k] = bool(v)
         elif isinstance(v, (int, np.integer)):
@@ -69,9 +76,6 @@ def _clean(metrics: dict) -> dict:
         elif isinstance(v, (float, np.floating)):
             f = float(v)
             out[k] = None if (math.isnan(f) or math.isinf(f)) else round(f, 6)
-        elif k == "checkpoint" and v:
-            # 路径依赖检出位置，仍然校验算法、种子和文件名。
-            out[k] = Path(v).name
         elif isinstance(v, str):
             out[k] = v
     return out
@@ -163,17 +167,11 @@ def _digest(m: dict) -> str:
     import hashlib
 
     items = []
-    for k in sorted(m):
-        if not _keep(k):
-            continue
-        v = m[k]
+    for k, v in _comparable_items(m):
         if isinstance(v, (bool, np.bool_)):
             items.append(f"{k}={int(v)}")
         elif isinstance(v, (int, float, np.integer, np.floating)):
             items.append(f"{k}={float(v):.6g}")
-        elif k == "checkpoint" and v:
-            # 路径依赖检出位置，仍然校验算法、种子和文件名。
-            out[k] = Path(v).name
         elif isinstance(v, str):
             items.append(f"{k}={v}")
     return hashlib.sha1("|".join(items).encode("utf-8")).hexdigest()[:16]

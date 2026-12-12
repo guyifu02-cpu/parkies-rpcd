@@ -49,6 +49,8 @@ def _collect(path: Path):
             name = node.name
             if name.startswith("__") and name.endswith("__"):
                 continue
+            if path.name.startswith("test_") and name.startswith("test_"):
+                continue  # pytest 按约定发现测试，无需显式调用
             if name == "main":
                 continue
             if node.decorator_list:

@@ -2,6 +2,7 @@
 """找出有效 override 完全相同的实验配置（重复运行）。"""
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -47,7 +48,7 @@ def overrides_of(it) -> dict:
     return {k: v for k, v in ov.items() if k not in META_KEYS}
 
 
-def main() -> int:
+def _catalog():
     import specs
 
     groups = {
@@ -61,16 +62,43 @@ def main() -> int:
         "A3 ev fleet (full)": specs.selected_ev_specs(mode="full"),
     }
 
+    return groups
+
+
+def _active():
+    from experiments import EXPERIMENTS
+    from main import _parse
+
+    args = _parse([])
+    return {name: list(exp.resolve_cases(args)) for name, exp in EXPERIMENTS.items()}
+
+
+def duplicates(items, key):
+    seen = {}
+    for i, item in enumerate(items):
+        seen.setdefault(norm(key(i, item)), []).append(label_of(item))
+    return [group for group in seen.values() if len(group) > 1]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--active", action="store_true", help="按命令行默认实验解析场景")
+    parser.add_argument("--trace", type=Path, help="同时比较 check_scenarios --write-trace 输出的完整轨迹")
+    args = parser.parse_args()
+    traces = json.loads(args.trace.read_text(encoding="utf-8")) if args.trace else None
+    groups = _active() if args.active or args.trace else _catalog()
     for title, items in groups.items():
         print("=" * 74)
         print(f"{title}（{len(items)} 个配置）")
-        seen: dict[str, list[str]] = {}
-        for it in items:
-            seen.setdefault(norm(overrides_of(it)), []).append(label_of(it))
-        dup = {k: v for k, v in seen.items() if len(v) > 1}
-        print(f"有效 override 完全相同的组：{len(dup)}")
-        for v in dup.values():
-            print("    " + "  ==  ".join(v))
+        repeated = duplicates(items, lambda i, case: overrides_of(case))
+        print(f"有效 override 完全相同的组数 {len(repeated)}")
+        for labels in repeated:
+            print("    " + "  ==  ".join(labels))
+        if traces is not None:
+            identical = duplicates(items, lambda i, case: traces[f"{title}-{i}-{case.label}"])
+            print(f"本次输入下逐步轨迹完全相同的组数 {len(identical)}")
+            for labels in identical:
+                print("    " + "  ==  ".join(labels))
     return 0
 
 

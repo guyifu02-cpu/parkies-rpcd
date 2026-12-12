@@ -8,7 +8,7 @@
 4. DERIVED（运行时派生的 state_dim/action_dim）不得被实验 overrides 覆盖；
 5. 实验 override 键必须真的生效。
 
-第 5 条的由来：make_cfg 对 overrides 一律 setattr(cfg, k, v)，**不校验键名**。
+第 5 条与 make_cfg 的运行时键名校验互相补充。
 所以一个拼错的旋钮（比如 pv_peak_kw 写成 pv_peakw）会安静地变成 cfg 上的
 一个没人读的属性——实验照跑、图照出，但那一位其实没调。这类"幽灵参数"
 必须挡住。判定方式：运行时枚举全部实验用例的 overrides 键，每个键必须是
@@ -44,7 +44,7 @@ LABEL_KEYS = {
 
 #: 代码里读取 cfg 字段的两种写法
 _READ_PATTERNS = (
-    re.compile(r"\bcfg\.([A-Za-z_][A-Za-z0-9_]*)"),
+    re.compile(r"\bcfg\.(?:[a-z]+\.)?([A-Za-z_][A-Za-z0-9_]*)"),
     re.compile(r"getattr\(\s*[\w.]*cfg\s*,\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]"),
 )
 
@@ -54,7 +54,7 @@ def code_fields() -> dict:
     for p in CFG_FILES:
         t = ast.parse(p.read_text(encoding="utf-8-sig"))
         for n in ast.walk(t):
-            if isinstance(n, ast.ClassDef):
+            if isinstance(n, ast.ClassDef) and n.name != "CampusConfig":
                 for b in n.body:
                     if isinstance(b, ast.AnnAssign) and isinstance(b.target, ast.Name):
                         out[b.target.id] = (p.stem, ast.unparse(b.value) if b.value else "")

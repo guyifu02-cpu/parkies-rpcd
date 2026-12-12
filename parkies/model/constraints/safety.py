@@ -57,8 +57,8 @@ class UnifiedGSAOM:
     def __init__(self, env: Any):
         self.env = env
 
-    def project_ev(self, t: int, ev_actions: Sequence[float], *, price: float = 0.0, mu: float = 0.5):
-        return project_ev(self.env, t, ev_actions, price=price, mu=mu)
+    def project_ev(self, t: int, ev_actions: Sequence[float], *, price: float = 0.0, mu: float = 0.5, states=None):
+        return project_ev(self.env, t, ev_actions, price=price, mu=mu, states=states)
 
     def project_bes(self, t: int, charge_kw: float, discharge_kw: float):
         return project_bes(self.env, t, charge_kw, discharge_kw)
@@ -75,12 +75,12 @@ class UnifiedGSAOM:
     def project_carbon(self, t: int, base_load: float, hvac_power, pv: float, wt: float,
                        bes_charge_kw: float, bes_discharge_kw: float, ev_actions,
                        *, bes_required_now: float = 0.0, price: float = 0.0, mu: float = 0.5,
-                       subsidy: float = 0.):
+                       subsidy: float = 0., states=None):
         return project_carbon(self.env, 
             t, base_load, hvac_power, pv, wt, bes_charge_kw, bes_discharge_kw, ev_actions,
             bes_required_now=bes_required_now,
             price=price,
-            mu=mu, subsidy=subsidy,
+            mu=mu, subsidy=subsidy, states=states,
         )
 
     @staticmethod
@@ -160,7 +160,7 @@ def _as_vec(x) -> np.ndarray:
 
 
 
-def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: float = 0.5):
+def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: float = 0.5, states=None):
     """EV 动作投影（逐类限幅 + 服务优先）。
 
     输入：EV 聚合预算动作、可用窗口/SOC/截止约束
@@ -201,7 +201,7 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     eta_dis = float(getattr(env.ev, "eta_dis", 1.0))
     margin_kwh = float(cfg.gsaom_ev_guard_charge_margin_kwh)
     try:
-        states = env.ev_ctrl.all_states(env, int(t))
+        states = states if states is not None else env.ev_ctrl.all_states(env, int(t))
     except Exception:
         _record_guard_failure(env, "ev_states")
         raise
@@ -446,7 +446,7 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
 
 def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
                                 bc: float, bd: float, ev_actions: list[float],
-                                bes_required_now: float, price: float, mu: float, subsidy: float = 0.):
+                                bes_required_now: float, price: float, mu: float, subsidy: float = 0., states=None):
     """GSAOM.project_carbon: carbon remaining-budget projection.
 
     The existing marginal coordinator remains the economic allocator. This
@@ -517,7 +517,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
 
     # 1) Trim nonurgent EV flexible charging first.
     try:
-        must = _ev._ev_must_charge_power_by_type(env, t) if bool(cfg.ev_service_flex_split) else np.zeros(len(ev_actions))
+        must = _ev._ev_must_charge_power_by_type(env, t, states) if bool(cfg.ev_service_flex_split) else np.zeros(len(ev_actions))
         if len(must) < len(ev_actions):
             must = np.resize(np.asarray(must, dtype=float), len(ev_actions))
         # EV GSAOM may have raised the true departure-consistent required

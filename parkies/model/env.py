@@ -191,7 +191,7 @@ class ParkIESEnv:
         return float(cap)
 
 
-    def _scenario_state_features(self, t: int) -> list[float]:
+    def _scenario_state_features(self, t: int, ev_states=None) -> list[float]:
         """Compact source-load-HVAC-EV descriptors for universal E3 training."""
         cfg = self.cfg
         k = int(max(0, min(int(t), int(cfg.horizon) - 1)))
@@ -199,7 +199,8 @@ class ParkIESEnv:
         pv = float(self.data["pv"][k])
         wt = float(self.wt_power[k])
         hvac = float(_hvac_res._hvac_neutral_baseline_sum(self, k))
-        ev_states = self.ev_ctrl.all_states(self, k)
+        if ev_states is None:
+            ev_states = self.ev_ctrl.all_states(self, k)
         ev_must = 0.0
         ev_v2g = 0.0
         ev_gap = 0.0
@@ -312,6 +313,7 @@ class ParkIESEnv:
                d["price"][t]/1.2, d["pv"][t]/300, self.wt_power[t]/max(self.wt.rated,1),
                (d["tout"][t]-25)/10, d["base"][:,t].sum()/250,
                _mu_state/0.8]
+        ev_states = self.ev_ctrl.all_states(self, t)
         # Carbon-load signal features: dynamic carbon factor should guide flexible
         # load shifting, but should not appear as several duplicated reward terms.
         try:
@@ -320,7 +322,7 @@ class ParkIESEnv:
                 base_load=float(d["base"][:, t].sum()),
                 hvac_load=(_hvac_res._hvac_neutral_baseline_sum(self, t) if bool(cfg.hvac_base_in_renewable_signal) else 0.0),
                 renewable=float(d["pv"][t] + self.wt_power[t]),
-                ev_must_charge=(_ev_res._ev_must_charge_power(self, t) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0))
+                ev_must_charge=(_ev_res._ev_must_charge_power(self, t, ev_states) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0))
             arr += self.carbon_load.state_features(_sig_state)
         except Exception:
             arr += [float(_mu_state)/0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, min(self.queues.carbon / _QN["carbon_state"], 5.0)]
@@ -341,10 +343,10 @@ class ParkIESEnv:
         arr += [min(q / _QN["ev_demand"], 5) for q in self.queues.ev_demand]
         # Scenario descriptors expose whether the episode is low-RES, high-HVAC,
         # grid-tight, EV-deadline-heavy or V2G-rich.
-        arr += self._scenario_state_features(t)
+        arr += self._scenario_state_features(t, ev_states)
         # Per-type EV future features: availability, recoverability, deadline risk,
         # power/capacity and V2G margin.
-        arr += self.ev_ctrl.state_features(self.ev_ctrl.all_states(self, t))
+        arr += self.ev_ctrl.state_features(ev_states)
         arr += [min(self.queues.carbon / _QN["carbon_queue"], 5), min(self.queues.peak / _QN["peak"], 5), min(self.queues.subsidy / _QN["subsidy"], 5)]
         arr += [max(0,(0.4*cfg.n_buildings-self.cum_emission)/(1+0.4*cfg.n_buildings))]
         return np.array(arr, dtype=np.float32)

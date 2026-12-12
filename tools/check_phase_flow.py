@@ -35,10 +35,46 @@ def _st_fields(node, store):
     return out
 
 
+def _phase_helpers(tree):
+    """跟踪阶段的直接导入和模块内调用，拆分文件后仍校验实际的读写点。"""
+    modules = {"parkies.model.dispatch", "parkies.model.reward", "parkies.model.step_info"}
+    helpers = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
+               and not n.name.startswith("_phase_")}
+    for imp in tree.body:
+        if isinstance(imp, ast.ImportFrom) and imp.module in modules:
+            path = TARGET.with_name(imp.module.split(".")[-1] + ".py")
+            nodes = ast.parse(path.read_text(encoding="utf-8")).body
+            for node in nodes:
+                if isinstance(node, ast.FunctionDef):
+                    if node.name in helpers:
+                        raise ValueError(f"Ambiguous phase helper {node.name}")
+                    helpers[node.name] = node
+    return helpers
+
+
+def _reachable(phase, helpers):
+    pending = [phase]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node.name in seen:
+            continue
+        seen.add(node.name)
+        yield node
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                if call.func.id in helpers:
+                    pending.append(helpers[call.func.id])
+
+
 def analyze(tree):
     ph = _phase_funcs(tree)
-    writes = {i: _st_fields(p, True) for i, p in enumerate(ph, 1)}
-    reads = {i: _st_fields(p, False) for i, p in enumerate(ph, 1)}
+    helpers = _phase_helpers(tree)
+    writes, reads = {}, {}
+    for i, phase in enumerate(ph, 1):
+        nodes = list(_reachable(phase, helpers))
+        writes[i] = set().union(*(_st_fields(n, True) for n in nodes))
+        reads[i] = set().union(*(_st_fields(n, False) for n in nodes))
     return ph, writes, reads
 
 
@@ -112,6 +148,9 @@ def main() -> int:
             problems.append("阶段 %d: 数据流表漂移 缺=%s 多=%s" % (i, miss, extra))
     for i, v, j in forward_refs(ph, writes, reads):
         problems.append("阶段 %d 读取了只由阶段 %d 写入的字段 %s（前向引用）" % (i, j, v))
+    unused = set.union(*writes.values()) - set.union(*reads.values())
+    if unused:
+        problems.append("仅写入、未消费的阶段字段 " + ", ".join(sorted(unused)))
     if a.fix:
         if BLOCK_HEAD not in doc:
             print("docstring 里找不到数据流表标题，未改动"); return 2

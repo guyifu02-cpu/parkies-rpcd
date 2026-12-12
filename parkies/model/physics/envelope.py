@@ -77,7 +77,7 @@ class GeneralizedStorageEnvelope:
     def _cluster_sum(self, env: Any, values: np.ndarray) -> np.ndarray:
         return _hvac.cluster_reduce(env, values, "sum")
 
-    def _compute_ev_envelope(self, env: Any, t: int, mu: float, signal: Any = None) -> dict[str, np.ndarray | float]:
+    def _compute_ev_envelope(self, env: Any, t: int, mu: float, signal: Any = None, *, states=None) -> dict[str, np.ndarray | float]:
         """计算 EV 侧包络：按类型统计可用容量、必须充电量、V2G 上限与截止压力。
 
         """
@@ -99,7 +99,7 @@ class GeneralizedStorageEnvelope:
                 ev_carbon_value_mean=0.0, ev_flexibility_mean=0.0,
             )
 
-        states = env.ev_ctrl.all_states(env, t)
+        states = states if states is not None else env.ev_ctrl.all_states(env, t)
         n = len(states)
         must = np.zeros(n, dtype=float)
         flex_ch = np.zeros(n, dtype=float)
@@ -125,19 +125,19 @@ class GeneralizedStorageEnvelope:
         for i, st in enumerate(states):
             cap[i] = max(float(st.cap), 1.0)
             soc[i] = float(st.soc)
-            bank_i = float(getattr(env, "ev_mu_bank", [cfg.storage_carbon_init])[i])
+            bank_i = float(env.ev_mu_bank[i])
             bank[i] = bank_i
             cvalue[i] = max(0.0, float(mu) - bank_i)
-            need[i] = max(0.0, float(getattr(st, "need", st.service_deficit)))
-            future_recover[i] = max(0.0, float(getattr(st, "future_recover", 0.0)))
-            deadline_recover[i] = max(0.0, float(getattr(st, "deadline_recover", future_recover[i])))
-            laxity[i] = float(getattr(st, "laxity", deadline_recover[i] - need[i]))
-            laxity_norm[i] = float(getattr(st, "laxity_norm", laxity[i] / max(cap[i], 1.0)))
-            recover_pressure[i] = max(0.0, float(getattr(st, "recoverability_pressure", 0.0)))
+            need[i] = max(0.0, float(st.need))
+            future_recover[i] = max(0.0, float(st.future_recover))
+            deadline_recover[i] = max(0.0, float(st.deadline_recover))
+            laxity[i] = float(st.laxity)
+            laxity_norm[i] = float(st.laxity_norm)
+            recover_pressure[i] = max(0.0, float(st.recoverability_pressure))
             # Anticipatory deadline pressure.  Units are kWh: warn band is the
             # larger of a capacity fraction and several future charge slots.
             warn_e = max(float(cfg.ev_soft_pressure_warn_frac) * cap[i],
-                         float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(getattr(env.ev, "eta_ch", 1.0)) * float(cfg.dt))
+                         float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch) * float(cfg.dt))
             soft_pressure[i] = float(np.clip((warn_e - laxity[i]) / max(warn_e, 1e-6), 0.0, 1.0))
             service[i] = max(0.0, float(st.service_deficit))
             deadline[i] = max(0.0, float(st.deadline_deficit))
@@ -182,7 +182,7 @@ class GeneralizedStorageEnvelope:
 
     def compute(self, env: Any, t: int, hvac_power=None, signal: Any = None,
                 hvac_enabled: bool = True, comfort_on: bool = True,
-                hvac_min: float = 0.0) -> GESEnvelope:
+                hvac_min: float = 0.0, *, ev_states=None) -> GESEnvelope:
         """计算广义储能可行域：HVAC 虚拟储能、BES、EV 的充放电上限与软约束压力。
 
         """
@@ -205,10 +205,7 @@ class GeneralizedStorageEnvelope:
                 esoc_b = env.ges.hvac_esoc(env.temp, tmin, tmax)
                 esoc_c = env.ges.cluster_mean(env, esoc_b)
                 target_c = env.ges.hvac_esoc_targets(env, t, signal)
-                hr_lo = _hvac._project_hvac_physical_ratio(env, 
-                    t, np.zeros(n_b) + float(hvac_min), hvac_enabled, comfort_on, hvac_min)
-                hr_hi = _hvac._project_hvac_physical_ratio(env, 
-                    t, np.ones(n_b), hvac_enabled, comfort_on, hvac_min)
+                hr_lo, hr_hi = _hvac.ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
                 p_lo = hr_lo * pmax
                 p_hi = hr_hi * pmax
                 p_base = np.clip(np.asarray(p_base, dtype=float), p_lo, p_hi)
@@ -275,7 +272,7 @@ class GeneralizedStorageEnvelope:
 
         ch_c = self._cluster_sum(env, ch)
         dis_c = self._cluster_sum(env, dis)
-        ev = self._compute_ev_envelope(env, t, mu, signal=signal)
+        ev = self._compute_ev_envelope(env, t, mu, signal=signal, states=ev_states)
         hvac_ch_total = float(np.sum(ch))
         hvac_dis_total = float(np.sum(dis))
         bes_ch_pos = float(max(bes_ch, 0.0))
@@ -346,15 +343,6 @@ class GeneralizedStorageEnvelope:
             ev_flexibility_mean=float(ev["ev_flexibility_mean"]),
             diagnostics=diagnostics,
         )
-
-# ==========================================================================
-# 并入自 ges_metrics.py
-# ==========================================================================
-
-from dataclasses import dataclass
-from typing import Any
-import numpy as np
-
 
 @dataclass
 class HVACGESMetrics:

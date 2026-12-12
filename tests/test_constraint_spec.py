@@ -197,11 +197,11 @@ def test_live_bes_deviation_equals_spec_measure():
 # 7. 奖励/队列消费点标注：漏标或写错 spec 名都要失败
 # ---------------------------------------------------------------------------
 def test_spec_markers_cover_all_consumers():
-    """phases 与 queues 里每个约束都必须有 [spec:name] 标注，且名字合法。"""
+    """reward 与 queues 里每个约束都必须有 [spec:name] 标注，且名字合法。"""
     import re
 
     names = {spec.name for spec in CONSTRAINTS}
-    for rel in ("parkies/model/phases.py", "parkies/model/constraints/queues.py"):
+    for rel in ("parkies/model/reward.py", "parkies/model/constraints/queues.py"):
         src = (ROOT / rel).read_text(encoding="utf-8")
         tags = set(re.findall(r"\[spec:(\w+)\]", src))
         illegal = tags - names
@@ -249,6 +249,8 @@ def test_knobs_and_constants_partition_all_fields():
     from parkies.model.config.constants import CONSTANT_FIELDS
 
     cfg = _cfg()
-    fields = {k for k in vars(cfg) if not k.startswith("_")}
+    from dataclasses import fields as declared
+    fields = {f.name for group in declared(cfg) for f in declared(getattr(cfg, group.name))}
+    assert fields == set(cfg.flat_values())
     assert CONSTANT_FIELDS <= fields
     assert len(CONSTANT_FIELDS) > 150, "常量集合过小，判定规则可能失效"
