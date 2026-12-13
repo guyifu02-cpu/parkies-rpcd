@@ -64,19 +64,44 @@ def _fixed(m, value: float):
     return lambda state, env, t: m["np"].full(env.cfg.action_dim, float(value))
 
 
+def _revision(repo: Path) -> str:
+    """缓存必须绑定代码版本，否则"改动后"会悄悄复用"改动前"的权重。"""
+    import subprocess
+
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"],
+                             capture_output=True, text=True, check=True)
+        return out.stdout.strip()
+    except Exception:
+        return "unknown"
+
+
+def _cache_key(repo: Path, seed: int, episodes: int, step_minutes: int) -> dict:
+    return {"revision": _revision(repo), "seed": seed, "episodes": episodes,
+            "step_minutes": step_minutes}
+
+
 def _trained(m, repo: Path, seed: int, episodes: int, step_minutes: int):
-    """训练或复用检查点，返回(agent, 检查点路径)。复用条件写在 marker 里。"""
-    import torch  # noqa: F401  只为确认依赖已就绪
+    """训练或复用检查点，返回(agent, 检查点路径)。
+
+    复用条件包含代码版本：同一份缓存目录可能被改动前后两个版本共用，
+    只比对回合数会把旧版本的权重喂给新代码（本轮真实发生过）。
+    """
     from parkies.agents.registry import build_agent
     from parkies.framework.train import train_agent_final
 
     out = repo / "runs" / "round3" / f"sm{step_minutes}" / str(seed)
     marker = out / "trained.json"
+    key = _cache_key(repo, seed, episodes, step_minutes)
     cfg, _ = _env(m, seed, step_minutes)
     agent = build_agent("lyddpg", cfg, cfg.state_dim, device="cpu")
     best = out / "checkpoints" / f"best_lyddpg_s{seed}.pth"
     if marker.exists() and best.exists():
-        if json.loads(marker.read_text(encoding="utf-8")).get("episodes") == episodes:
+        try:
+            cached = json.loads(marker.read_text(encoding="utf-8"))
+        except Exception:
+            cached = {}
+        if cached == key:
             agent.load(best)
             return agent, best
     # 训练返回的 agent 已经恢复最优权重，但仍显式 load 一次：缓存命中与未命中
@@ -86,7 +111,7 @@ def _trained(m, repo: Path, seed: int, episodes: int, step_minutes: int):
         cfg_overrides=_scene(m, seed, step_minutes), device="cpu",
         record_curve=False, validation_scenes=(1001, 1002, 1003))
     agent.load(best)
-    marker.write_text(json.dumps({"episodes": episodes, "step_minutes": step_minutes}), encoding="utf-8")
+    marker.write_text(json.dumps(key), encoding="utf-8")
     return agent, best
 
 
