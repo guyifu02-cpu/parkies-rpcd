@@ -7,7 +7,7 @@ from parkies.framework.cases import EVExperimentSpec
 from parkies.framework.cases import _spec
 from parkies.framework.cases import as_cases
 from dataclasses import dataclass
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List
 from specs.ev import _scale_ev_types
 
 
@@ -15,26 +15,15 @@ from specs.ev import _scale_ev_types
 def bes_capacity_specs() -> List[EVExperimentSpec]:
     """BES-HVAC-EV complementarity experiments inspired by HVAC+BES co-control studies."""
     out: List[EVExperimentSpec] = []
-    for m in [0.50, 0.75, 1.00, 1.25, 1.50, 2.00]:
-        out.append(_spec("A2-1_bes_energy_capacity", f"BE{int(m*100):03d}_EnergyCap{m:.2f}x",
-                         f"BES energy capacity and SOC bounds scaled to {m:.2f}x.",
-                         overrides={
-                             "bes_capacity": 1000.0*m,
-                             "bes_soc_min": 150.0*m,
-                             "bes_soc_max": 850.0*m,
-                             "bes_soc_init": 500.0*m,
-                             "bes_soc_ref": 500.0*m,
-                         },
-                         tag="BES能量容量", mech="BES energy capacity should relieve EV/HVAC but with diminishing returns."))
     for m in [0.50, 0.75, 1.00, 1.25, 1.50]:
-        out.append(_spec("A2-2_bes_power_capacity", f"BP{int(m*100):03d}_PowerCap{m:.2f}x",
+        out.append(_spec("A2-2_bes_power_capacity", f"BP{m:.2f}x".replace(".", "p"),
                          f"BES charge/discharge power scaled to {m:.2f}x.",
                          overrides={"bes_p_max": 300.0*m},
                          tag="BES功率容量", mech="BES power capacity determines fast peak support and V2G substitution."))
-    for m in [0.85, 0.90, 0.95, 0.98]:
-        out.append(_spec("A2-3_bes_efficiency", f"BEff{int(m*100):02d}_Eta{m:.2f}",
-                         f"BES charge/discharge efficiency set to {m:.2f}.",
-                         overrides={"eta_ch": m, "eta_dis": m},
+    for m in [0.88, 0.92, 0.95, 0.98]:
+        out.append(_spec("A2-3_bes_efficiency", f"BEff{m:.2f}".replace(".", "p"),
+                         f"BES round-trip efficiency set to {m:.2f}.",
+                         overrides={"eta_ch": m ** .5, "eta_dis": m ** .5},
                          tag="BES效率", mech="Lower efficiency discourages BES cycling and may shift flexibility to EV/HVAC."))
     return out
 
@@ -81,8 +70,8 @@ def design_space_specs() -> List[DesignSpaceSpec]:
         DesignSpaceSpec("D05_SmallBES", 1.0, 1.0, 0.5, 1.0, "Small BES."),
         DesignSpaceSpec("D06_LargeBES", 1.0, 1.0, 1.5, 1.0, "Large BES."),
         DesignSpaceSpec("D07_HighEV", 1.0, 1.0, 1.0, 1.2, "High EV penetration."),
-        DesignSpaceSpec("D08_LowRES_SmallBES_HighEV", 0.7, 0.7, 0.5, 1.2, "Low RES, small BES and high EV."),
-        DesignSpaceSpec("D09_HighRES_LargeBES_HighEV", 1.3, 1.3, 1.5, 1.2, "Rich resources and high EV."),
+        DesignSpaceSpec("D08_LowRES_SmallBES", 0.7, 0.7, 0.5, 1.0, "Low RES, small BES."),
+        DesignSpaceSpec("D09_HighRES_LargeBES", 1.3, 1.3, 1.5, 1.0, "High RES, large BES."),
         DesignSpaceSpec("D10_PVLow_WTHigh", 0.7, 1.3, 1.0, 1.0, "PV-low and WT-high mix."),
         DesignSpaceSpec("D11_PVHigh_WTLow", 1.3, 0.7, 1.0, 1.0, "PV-high and WT-low mix."),
         DesignSpaceSpec("D12_LowRES_LargeBES", 0.7, 0.7, 1.5, 1.0, "Can large BES compensate low RES?"),
@@ -90,16 +79,3 @@ def design_space_specs() -> List[DesignSpaceSpec]:
         DesignSpaceSpec("D14_SmallBES_HighEV", 1.0, 1.0, 0.5, 1.2, "Small BES and high EV."),
         DesignSpaceSpec("D15_LargeBES_HighEV", 1.0, 1.0, 1.5, 1.2, "Large BES and high EV."),
     ]
-
-
-def selected_specs(names: Sequence[str] | None = None) -> List[DesignSpaceSpec]:
-    specs = design_space_specs()
-    if not names:
-        return specs
-    wanted = set(names)
-    return [s for s in specs if s.label in wanted]
-
-
-def design_space_cases():
-    """A4b：设计空间可行性子集（与旧 SPECS["design_space"] 完全一致）。"""
-    return selected_specs(None)

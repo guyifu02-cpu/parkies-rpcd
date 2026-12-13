@@ -7,17 +7,18 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from typing import Any, Dict
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
 from parkies.agents.base import DeterministicAgent
-from parkies.agents.networks import Critic
+from parkies.agents.networks import Actor, Critic, BudgetActor
 from parkies.agents.registry import register
 from parkies.agents.optimization import optimize, training_options
-from parkies.agents.safe_bc import SafeBCMixin, Supervision
+from parkies.agents.safe_bc import masked_loss
 
 
 @dataclass
@@ -34,197 +35,64 @@ class DDPGConfig:
     hidden: int = 128
     device: str = "cpu"
 
-    # Coordinator-aware safe distillation:
-    # actor first learns the marginal coordinator target (raw -> coord),
-    # and only secondarily learns the residual GSAOM correction (coord -> safe).
-    # This avoids forcing the actor to imitate the whole post-processing chain
-    # as if it were a single ordinary safety layer.
+    aggregate_budgets: bool = False
     safe_bc_enabled: bool = False
     safe_bc_lambda: float = 0.08
     safe_bc_start_ep: int = 20
     safe_bc_warmup_steps: int = 400
-    safe_bc_min_mask_mean: float = 1e-6
-    safe_bc_mode: str = "coord_gsaom_hinge"  # {"coord_gsaom_hinge", "budget_hinge_delta", "delta", "full"}
-    # These two weights refer to the coordinator-teacher branch and
-    # the residual GSAOM branch respectively.  The old names are retained for
-    # backward compatibility with existing experiment scripts.
-    safe_bc_full_weight: float = 1.00
-    safe_bc_delta_weight: float = 0.35
-    safe_bc_delta_threshold: float = 1e-4
-    safe_bc_correction_threshold: float = 1e-3
-    safe_bc_correction_weight: float = 4.0
-    safe_bc_violation_weight: float = 2.0
-    safe_bc_max_weight: float = 5.0
-    safe_bc_recent_window: int = 5000
-    safe_bc_recent_min_weight: float = 0.25
-    safe_bc_zero_margin: float = 0.02
-    safe_bc_positive_eps: float = 1e-4
-
-    # Close the training loop between actor, critic, and GSAOM.
-    # Critic action relabeling prevents the critic from assigning GSAOM-corrected
-    # rewards to unsafe raw actor actions.  Adaptive safe-BC keeps the distillation
-    # term visible relative to the RL actor loss without hard-coding a brittle scale.
-    critic_relabel_safe_action: bool = True
-    # Critic relabeling follows the executed pipeline.  It prefers the
-    # coordinator target and switches to the GSAOM safe target only on dimensions
-    # actually corrected by GSAOM.  Valid modes: {"safe", "coord", "coord_safe"}.
-    critic_relabel_target: str = "coord_safe"
-    critic_relabel_min_mask_mean: float = 1e-6
-    safe_bc_ratio_target: float = 0.01
-    safe_bc_lambda_max: float = 5.0
-    safe_bc_physical_delta_weight: float = 2.5
-    safe_bc_physical_delta_scale: float = 300.0
-    safe_bc_physical_delta_threshold: float = 1e-3
-
-    # Raw-to-coordinator distillation.  The coordinator is treated as a
-    # Lyapunov-driven GES mentor, while GSAOM remains a residual safety guard.
-    safe_bc_coord_weight: float = 1.00
-    safe_bc_gsaom_weight: float = 0.35
-    safe_bc_raw_to_coord_weight: float = 3.00
-    safe_bc_raw_to_coord_scale: float = 300.0
-    safe_bc_raw_to_coord_threshold: float = 1e-3
-    safe_bc_coord_zero_margin: float = 0.02
-    safe_bc_safe_zero_margin: float = 0.02
 
     @classmethod
     def from_cfg(cls, cfg, safe_bc: bool = False) -> "DDPGConfig":
         """从 CampusConfig 构造：算法的超参由算法自己拥有（原先散在 train.build_agent 里）。
 
-        ``safe_bc=True`` 对应所提方法 lyddpg（协调器/GSAOM 蒸馏），
+        ``safe_bc=True`` 对应所提方法 lyddpg（聚合预算和安全蒸馏），
         ``False`` 对应基线 ddpg（保持原有 0.14/0.035/0.995 噪声设置）。
         """
         acfg = cls(
             **training_options(cfg, cls),
-            noise_std_init=float(getattr(cfg, "exp_noise_std_init", 0.14)) if safe_bc else 0.14,
-            noise_std_min=float(getattr(cfg, "exp_noise_std_min", 0.035)) if safe_bc else 0.035,
+            noise_std_init=float(getattr(cfg, "exp_noise_std_init", cls.noise_std_init)) if safe_bc else 0.14,
+            noise_std_min=float(getattr(cfg, "exp_noise_std_min", cls.noise_std_min)) if safe_bc else 0.035,
             noise_decay=float(getattr(cfg, "exp_noise_decay", 0.995)) if safe_bc else 0.995,
         )
-        if safe_bc:
-            # 配置默认值和类型由本类声明，实验入口只接收已登记的覆盖项。
-            acfg.safe_bc_enabled = True
-            for field in fields(acfg):
-                key = field.name
-                if key.startswith(("safe_bc_", "critic_relabel_")) and hasattr(cfg, key):
-                    setattr(acfg, key, type(field.default)(getattr(cfg, key)))
-        acfg.safe_bc_warmup_steps = round(acfg.safe_bc_warmup_steps / cfg.dt)
-        acfg.safe_bc_recent_window = round(acfg.safe_bc_recent_window / cfg.dt)
+        acfg.aggregate_budgets = safe_bc and cfg.aggregate_resource_action
+        acfg.safe_bc_enabled = acfg.aggregate_budgets and bool(getattr(cfg, "safe_bc_enabled", True))
+        acfg.safe_bc_lambda = float(getattr(cfg, "safe_bc_lambda", acfg.safe_bc_lambda))
+        acfg.safe_bc_start_ep = int(getattr(cfg, "safe_bc_start_ep", acfg.safe_bc_start_ep))
+        acfg.safe_bc_warmup_steps = round(getattr(cfg, "safe_bc_warmup_steps", acfg.safe_bc_warmup_steps) / cfg.dt)
         return acfg
 
 
-_EXTRA_STATS = {
-    "coord_loss": "SafeBCCoordLoss",
-    "coord_full_loss": "SafeBCCoordFullLoss",
-    "coord_delta_loss": "SafeBCCoordDeltaLoss",
-    "gsaom_loss": "SafeBCGSAOMLoss",
-    "coord_active_rate": "SafeBCCoordActiveRate",
-    "coord_dim_active_rate": "SafeBCCoordDimActiveRate",
-    "gsaom_active_rate": "SafeBCGSAOMActiveRate",
-    "gsaom_dim_active_rate": "SafeBCGSAOMDimActiveRate",
-    "raw_to_coord_dim_active_rate": "SafeBCRawToCoordDimActiveRate",
-    "raw_to_coord_row_active_rate": "SafeBCRawToCoordRowActiveRate",
-    "raw_to_coord_weight_mean": "SafeBCRawToCoordWeightMean",
-    "raw_risk_active_rate": "SafeBCRawRiskActiveRate",
-    "coord_risk_active_rate": "SafeBCCoordRiskActiveRate",
-    "coord_weight": "SafeBCCoordWeight",
-    "gsaom_weight": "SafeBCGSAOMWeight",
-}
-
-def _actor_objective(cfg, rl, pack):
-    """自适应系数只使用分离的损失标量，梯度来自两项原始损失。"""
-    stats = pack or {}
-    loss = stats.get("loss")
-    coefficient = float(cfg.safe_bc_lambda or 0.)
-    ratio = float(cfg.safe_bc_ratio_target or 0.)
-    maximum = float(cfg.safe_bc_lambda_max or coefficient)
-    applied = float(loss is not None and coefficient > 0.)
-    rl_abs = abs(rl.item()) + 1e-8
-    term_value = 0.
-    total = rl
-    if applied:
-        if ratio > 0.:
-            desired = ratio * rl_abs / (abs(loss.item()) + 1e-8)
-            coefficient = min(max(coefficient, desired), max(maximum, coefficient))
-        term = coefficient * loss
-        total = rl + term
-        term_value = term.item()
-
-    def number(key):
-        value = stats.get(key, 1. if key in ("recent_weight_mean", "physical_delta_weight_mean") else 0.)
-        return value.item() if torch.is_tensor(value) else float(value)
-
-    return total, {
-        "SafeBCEnabled": float(bool(cfg.safe_bc_enabled)),
-        "SafeBCApplied": applied,
-        "SafeBCMode": str(stats.get("mode", cfg.safe_bc_mode or "hybrid_delta")),
-        "SafeBCLambda": float(cfg.safe_bc_lambda or 0.0),
-        "SafeBCLambdaEff": coefficient,
-        "SafeBCRatioTarget": ratio,
-        "SafeBCLambdaMax": maximum,
-        "SafeBCFullWeight": float(cfg.safe_bc_full_weight or 0.0),
-        "SafeBCDeltaWeight": float(cfg.safe_bc_delta_weight or 0.0),
-        "SafeBCCorrectionWeight": float(cfg.safe_bc_correction_weight or 0.0),
-        "SafeBCViolationWeight": float(cfg.safe_bc_violation_weight or 0.0),
-        "SafeBCRecentWindow": float(cfg.safe_bc_recent_window or 0.0),
-        "SafeBCRecentMinWeight": float(cfg.safe_bc_recent_min_weight or 0.0),
-        "SafeBCZeroMargin": float(cfg.safe_bc_zero_margin or 0.0),
-        "SafeBCLoss": float(loss.item()) if loss is not None else 0.0,
-        "SafeBCFullLoss": number("full_loss"),
-        "SafeBCDeltaLoss": number("delta_loss"),
-        "SafeBCTerm": term_value,
-        "SafeBCTermToRLActorLossRatio": float(abs(term_value) / rl_abs),
-        "SafeBCMaskMean": number("mask_mean"),
-        "SafeBCDeltaMaskMean": number("delta_mask_mean"),
-        "SafeBCDeltaActiveRate": number("delta_active_rate"),
-        "SafeBCDeltaDimActiveRate": number("delta_dim_active_rate"),
-        "SafeBCCorrectionActiveRate": number("correction_active_rate"),
-        "SafeBCViolationActiveRate": number("violation_active_rate"),
-        "SafeBCRecentWeightMean": number("recent_weight_mean"),
-        "SafeBCBudgetHingeActiveRate": number("budget_hinge_active_rate"),
-        "SafeBCDeltaIncreaseRate": number("delta_increase_rate"),
-        "SafeBCDeltaDecreaseRate": number("delta_decrease_rate"),
-        "SafeBCPhysicalDeltaDimActiveRate": number("physical_delta_dim_active_rate"),
-        "SafeBCPhysicalDeltaWeightMean": number("physical_delta_weight_mean"),
-        "SafeBCEffectiveMultiplier": number("eff_mult"),
-    }
-
-
-class DDPGAgent(SafeBCMixin, DeterministicAgent):
+class DDPGAgent(DeterministicAgent):
     network_names = ("actor", "critic", "actor_t", "critic_t")
 
     def __init__(self, state_dim, action_dim, cfg: DDPGConfig):
-        super().__init__(state_dim, action_dim, cfg)
+        super().__init__(state_dim, action_dim, cfg, BudgetActor if cfg.aggregate_budgets else Actor)
         self.actor_t = self.actor_target  # 保留已有权重键名
         self.critic = Critic(state_dim, action_dim, cfg.hidden).to(self.device)
         self.critic_t = Critic(state_dim, action_dim, cfg.hidden).to(self.device)
         self.critic_t.load_state_dict(self.critic.state_dict())
         self.opt_c = torch.optim.Adam(self.critic.parameters(), lr=cfg.critic_lr)
-        self.uses_supervision = cfg.critic_relabel_safe_action or cfg.safe_bc_enabled
+        self.uses_supervision = cfg.safe_bc_enabled and cfg.safe_bc_lambda > 0.
 
-    def _critic_action(self, action, targets):
-        """只在有效维度做重标记，混合模式取安全层实际修正的维度。"""
-        cfg = self.cfg
-        log = dict(CriticRelabelEnabled=float(bool(cfg.critic_relabel_safe_action)),
-                   CriticRelabelApplied=0., CriticRelabelMaskMean=0., CriticRelabelCoverage=0.,
-                   CriticRelabelMSE=0., CriticRelabelAbsMean=0.)
-        if not cfg.critic_relabel_safe_action or targets is None:
-            return action, log
-        coord, safe, mask = targets
-        log["CriticRelabelMaskMean"] = mask.mean().item()
-        log["CriticRelabelCoverage"] = (mask.sum(dim=1, keepdim=True) > 0).float().mean().item()
-        if log["CriticRelabelMaskMean"] <= (cfg.critic_relabel_min_mask_mean or 0.):
-            return action, log
-        mode = (cfg.critic_relabel_target or "coord_safe").lower()
-        if mode in ("coord", "safe"):
-            target = safe if mode == "safe" else coord
-        else:
-            changed = ((safe - coord).abs() > cfg.safe_bc_delta_threshold).float() * mask
-            target = coord * (1. - changed) + safe * changed
-        result = action * (1. - mask) + target.clamp(-1., 1.) * mask
-        diff = (result - action) * mask
-        denom = mask.sum().clamp_min(1.)
-        log.update(CriticRelabelApplied=1., CriticRelabelMSE=(diff.pow(2).sum() / denom).item(),
-                   CriticRelabelAbsMean=(diff.abs().sum() / denom).item())
-        return result, log
+    def random_action(self):
+        if not self.cfg.aggregate_budgets:
+            return super().random_action()
+        latent = np.random.uniform(-1., 1., self.action_dim - 2).astype(np.float32)
+        return self.actor.decode(torch.from_numpy(latent)).numpy()
+
+    @torch.no_grad()
+    def _act(self, state, explore):
+        if not (explore and self.cfg.aggregate_budgets):
+            return super()._act(state, explore)
+        # 噪声施加在净动作上，解码之后仍然充放互斥。
+        x = torch.as_tensor(state, dtype=torch.float32, device=self.device).unsqueeze(0)
+        latent = self.actor.net(x)[0].cpu()
+        noise = np.random.normal(0., self.noise_std, len(latent)).astype(np.float32)
+        return self.actor.decode((latent + torch.from_numpy(noise)).clamp(-1., 1.)).numpy()
+
+    def _distill_now(self):
+        return (self.uses_supervision and self.current_ep >= self.cfg.safe_bc_start_ep
+                and self.update_steps >= self.cfg.safe_bc_warmup_steps)
 
     def _train_critic(self, batch, action):
         with torch.no_grad():
@@ -234,39 +102,30 @@ class DDPGAgent(SafeBCMixin, DeterministicAgent):
         optimize(self.opt_c, loss, self.critic)
         return loss
 
-    def _train_actor(self, states, meta, targets):
-        pred = self.actor(states)
-        rl = -self.critic(states, pred).mean()
-        pack = self._safe_bc_loss(pred, meta, targets=targets)
-        total, log = _actor_objective(self.cfg, rl, pack)
-        norm = optimize(self.opt_a, total, self.actor)
-        return total, rl, norm, log, pack
-
     def _update(self) -> Dict[str, Any]:
-        """采样一次，按 critic、actor、两个目标网络的顺序更新。"""
-        batch, meta = self._sample(targets=self.cfg.critic_relabel_safe_action, distill=self._distill_now())
-        targets = Supervision(meta, batch.actions).targets() if meta else None
-        action, critic_log = self._critic_action(batch.actions, targets)
-        critic_loss = self._train_critic(batch, action)
-        total, rl, norm, actor_log, pack = self._train_actor(batch.states, meta, targets)
+        # Critic 始终学习实际提交给环境的动作。安全投影属于环境转移。
+        batch, meta = self._sample(targets=self._distill_now())
+        critic_loss = self._train_critic(batch, batch.actions)
+        pred = self.actor(batch.states)
+        rl = -self.critic(batch.states, pred).mean()
+        bc = masked_loss(pred, meta)
+        total = rl if bc is None else rl + self.cfg.safe_bc_lambda * bc
+        norm = optimize(self.opt_a, total, self.actor)
         self.soft_update(self.actor_t, self.actor)
         self.soft_update(self.critic_t, self.critic)
-
-        log = dict(ActorLoss=total.item(), CriticLoss=critic_loss.item(), RLActorLoss=rl.item(),
-                   ActorGradNorm=float(norm), **actor_log, **critic_log, UpdateSteps=int(self.update_steps))
-        if pack is not None:
-            log.update({label: float(pack[key].detach() if torch.is_tensor(pack[key]) else pack[key])
-                        for key, label in _EXTRA_STATS.items()})
-        log["CriticRelabelTarget"] = str(self.cfg.critic_relabel_target)
-        return log
+        return dict(ActorLoss=total.item(), CriticLoss=critic_loss.item(), RLActorLoss=rl.item(),
+                    ActorGradNorm=float(norm), SafeBCApplied=float(bc is not None),
+                    SafeBCLoss=bc.item() if bc is not None else 0., UpdateSteps=self.update_steps)
 
     def _load_state_dict(self, state):
-        # 仅含在线网络的旧权重也可恢复。
+        if self.cfg.aggregate_budgets and state["actor"]["net.6.weight"].shape != self.actor.net[-2].weight.shape:
+            raise ValueError("Incompatible budget actor head. Retrain the net-action policy.")
+        # 仅含在线网络的同结构权重也可恢复。
         super()._load_state_dict({"actor_t": state["actor"], "critic_t": state["critic"], **state})
 
 
 # ---------------------------------------------------------------------------
-# 注册：lyddpg（所提方法）与 ddpg（基线）共用 DDPGAgent，差别只在 safe_bc 蒸馏
+# 注册：lyddpg（所提方法）与 ddpg（基线）共用 DDPGAgent，聚合策略使用净动作和安全蒸馏
 # ---------------------------------------------------------------------------
 @register("lyddpg")
 def _build_lyddpg(cfg, state_dim: int, device=None):

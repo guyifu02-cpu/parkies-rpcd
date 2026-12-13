@@ -1,4 +1,4 @@
-"""把协调器与安全层的物理功率换算成策略预算，供回放和轨迹导出共用。"""
+"""把安全层的物理功率换算成策略预算，供经验回放使用。"""
 import numpy as np
 
 from parkies.core.numeric import parse_floats, to_float
@@ -15,48 +15,25 @@ def _vector(info, *keys):
     return []
 
 
-def _target(actor, physical, capacities, must_charge):
-    """没有容量的维度保留原动作并屏蔽。EV 只学习强制充电以外的预算。"""
-    target = actor.copy()
+def _target(actor, physical, capacities, must_charge, before):
+    """无容量维度不参与净动作拟合。EV 只学习强制充电以外的预算。"""
+    target = np.zeros_like(actor) if before else actor.copy()
     mask = np.zeros_like(actor)
     for j, (power, cap) in enumerate(zip(physical, capacities)):
         if cap <= 1e-6:
             continue
-        if j == 4:
-            power = max(power - must_charge, 0.)
-        target[j] = min(max(power / cap, 0.), 1.)
-        mask[j] = 1.
-    mse = np.sum((target - actor) ** 2 * mask) / max(mask.sum(), 1.)
-    return target.tolist(), mask.tolist(), float(mse)
+        floor = must_charge if j == 4 else 0.
+        target[j] = min(max((power - floor) / cap, 0.), 1.)
+        # 仅蒸馏安全层实际改变的预算。旧轨迹缺少投影输入时，以提交动作作参照。
+        previous = min(max((before[j] - floor) / cap, 0.), 1.) if j < len(before) else actor[j]
+        mask[j] = float(abs(target[j] - previous) > 1e-6)
+    return dict(safe_actor_target=target.tolist(), safe_actor_target_mask=mask.tolist())
 
 
-def actor_targets(raw, info):
-    """两个教师共用同一组容量，沿用安全层的有效维度掩码。"""
+def replay_payload(raw, info):
+    """训练回放只保存归一化目标和有效容量掩码。"""
     actor = np.asarray(raw, dtype=float).reshape(-1)
     caps = _vector(info, "GSAOMActorCapacityVector") or [to_float(info.get(k)) for k in _CAPACITIES]
-    caps = caps[:actor.size]
-    must = to_float(info.get("ges_ev_must_ch"))
-    coord = _vector(info, "GSAOMInputCoordAction", "coord_action")
     safe = _vector(info, "GSAOMOutputSafeAction", "executed_action")
-    c, _, c_mse = _target(actor, coord, caps, must)
-    s, mask, s_mse = _target(actor, safe, caps, must)
-    return dict(actor_action=actor.tolist(), coord_action=coord, safe_action=safe,
-                coord_actor_target=c, safe_actor_target=s, safe_actor_target_mask=mask,
-                coord_actor_target_mse=c_mse, safe_actor_target_mse=s_mse)
-
-
-def replay_payload(raw, action, info):
-    data = actor_targets(raw, info)
-    coord, safe = data["coord_action"], data["safe_action"]
-    delta = _vector(info, "GSAOMDeltaAction")
-    if not delta and len(coord) == len(safe):
-        delta = [s - c for s, c in zip(safe, coord)]
-    data.update(env_input_action=np.asarray(action, dtype=float).reshape(-1).tolist(),
-                raw_action=_vector(info, "decoded_actor_action", "raw_action"), delta_action=delta,
-                correction_norm=to_float(info.get("GSAOMCorrectionMagnitude", info.get(
-                    "CoordToSafeCorrection", info.get("ActionCorrectionMagnitude")))))
-    for scope in ("Final", "Path"):
-        for stage in ("Raw", "Coord", "Executed"):
-            value = info.get(f"{stage}{scope}ViolationFOM", info.get(f"{stage}ViolationFOM"))
-            data[f"{stage.lower()}_{scope.lower()}_violation_fom"] = to_float(value)
-    return data
+    before = _vector(info, "GSAOMInputCoordAction")
+    return _target(actor, safe, caps[:actor.size], to_float(info.get("ges_ev_must_ch")), before)

@@ -253,4 +253,10 @@ def test_knobs_and_constants_partition_all_fields():
     fields = {f.name for group in declared(cfg) for f in declared(getattr(cfg, group.name))}
     assert fields == set(cfg.flat_values())
     assert CONSTANT_FIELDS <= fields
-    assert len(CONSTANT_FIELDS) > 150, "常量集合过小，判定规则可能失效"
+    from tools.gen_constants_table import compute_constants
+    constants, knobs = compute_constants()
+    assert CONSTANT_FIELDS == constants
+    assert knobs and not (constants & knobs)
+    assert constants | knobs == fields
+    assert {"bes_switch_w", "ev_v2g_lookahead_window"} <= constants
+    assert {"exp_ev_flexible", "exp_v2g_enabled"} <= knobs

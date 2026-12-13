@@ -9,7 +9,7 @@ from parkies.model.config.protocol import queue_coefficients
 from parkies.core.numeric import clip as _clip, quantile as _quantile
 from parkies.model.resources import hvac as _hvac_res
 from parkies.model.resources.ev_state import (
-    EVControlState, MobilityProfile, RecoveryWindow, VehicleState, compute_state, project_ratio,
+    EVControlState, MobilityProfile, RecoveryWindow, VehicleState, compute_state, connected_slots, project_ratio,
 )
 
 
@@ -52,38 +52,17 @@ def _ev_grid_headroom(env, t: int) -> float:
     return float(max(0.0, cap - inflexible_import))
 
 
-
-
 def _ev_next_departure_slot(env, i: int, t: int) -> int | None:
-    """Return the last available slot of the current plug-in window.
-
-    The EV service metric is departure-based.  For an available EV type at
-    time t, the next departure is the first k >= t such that the vehicle is
-    available at k and unavailable at k+1.  None means the type is not
-    currently plugged in.
-    """
-    try:
-        if not hasattr(env, "ev_avail"):
-            return int(env.cfg.horizon) - 1
-        horizon = int(env.cfg.horizon)
-        t = int(max(0, min(int(t), horizon - 1)))
-        if not bool(env.ev_avail[int(i), t]):
-            return None
-        for k in range(t, horizon):
-            avail_now = bool(env.ev_avail[int(i), k])
-            avail_next = bool(env.ev_avail[int(i), k + 1]) if k + 1 < horizon else False
-            if avail_now and (not avail_next):
-                return int(k)
-    except Exception:
-        return None
-    return None
+    """返回本次连续接入的末步。已有状态快照时直接复用 connected_slots。"""
+    t = max(0, min(int(t), env.cfg.horizon - 1))
+    slots = connected_slots(env.ev_avail[i, t:])
+    return t + slots - 1 if slots else None
 
 
 def _recovery_window(env, t: int) -> RecoveryWindow:
     """每次快照只按车型顺序汇总一次充电容量，每个未来时段只预测一次电网余量。"""
     cfg = env.cfg
-    margin = getattr(cfg, "ev_v2g_recover_margin_effective",
-                     getattr(cfg, "ev_v2g_recover_margin_default_unlocked", 0.005))
+    margin = getattr(cfg, "ev_v2g_recover_margin_effective", 0.005)
     total = headroom = None
     if cfg.ev_grid_headroom_recover:
         total = np.zeros(max(cfg.horizon - t - 1, 0))
@@ -136,19 +115,11 @@ class EVController:
                 for i in range(env.ev.n_types)]
 
     def must_charge_power(self, env, t: int, i: int) -> float:
-        """Mandatory EV charging power for service-first allocation.
-
-        This returns only *urgent* charging, not a soft SOC comfort margin.  It is
-        the key fix that prevents the allocation layer from overwriting every V2G
-        action with positive charging.
-        """
-        st = self.state(env, t, i)
-        return st.required_kw(env.ev.eta_ch, env.cfg.dt, st.urgent_deficit)
+        return self.state(env, t, i).urgent_kw
 
     def must_charge_power_by_type(self, env, t: int, *, states=None) -> np.ndarray:
         states = states if states is not None else self.all_states(env, t)
-        return np.asarray([st.required_kw(env.ev.eta_ch, env.cfg.dt, st.urgent_deficit)
-                           for st in states], dtype=float)
+        return np.asarray([st.urgent_kw for st in states], dtype=float)
 
     def must_charge_power_total(self, env, t: int, *, states=None) -> float:
         return float(np.sum(self.must_charge_power_by_type(env, t, states=states)))
@@ -215,7 +186,7 @@ class EVController:
         if not st.available:
             return 0.0, st, {"reason": "unavailable"}
 
-        must_p = st.required_kw(env.ev.eta_ch, cfg.dt, st.urgent_deficit)
+        must_p = st.urgent_kw
         if must_p > 1e-6:
             return _clip(max(0.30, must_p / max(st.p_ch, 1e-6)), 0.0, 1.0), st, {"reason": "urgent_deadline"}
         if st.soc < st.reserve:
@@ -332,7 +303,7 @@ class EVController:
             return 0.0
         return float(np.mean([st.deadline_deficit / max(st.cap, 1.0) for st in states]))
 
-    def state_features(self, states: List[EVControlState]) -> List[float]:
+    def state_features(self, states: List[EVControlState], *, hide_deadline=False) -> List[float]:
         """Per-type EV features for scenario generalization.
 
         These features expose the actual structure that changes in E3: availability,
@@ -342,19 +313,15 @@ class EVController:
         feat = []
         for st in states:
             cap = max(st.cap, 1.0)
+            feat.append(float(st.available))
+            # D 消融屏蔽所有由行程和离站目标推算的服务信号，物理可行域仍按真实行程计算。
+            feat += [0.] * 11 if hide_deadline else [
+                st.remaining_now / 24., st.remaining_future / 24., st.future_drive / cap,
+                st.future_recover / cap, st.deadline_recover / cap, st.need / cap,
+                st.deadline_deficit / cap, st.laxity_norm, st.recoverability_pressure,
+                st.service_deficit / cap, st.v2g_margin / cap,
+            ]
             feat += [
-                1.0 if st.available else 0.0,
-                st.remaining_now / 24.0,
-                st.remaining_future / 24.0,
-                st.future_drive / cap,
-                st.future_recover / cap,
-                st.deadline_recover / cap,
-                st.need / cap,
-                st.deadline_deficit / cap,
-                st.laxity_norm,
-                st.recoverability_pressure,
-                st.service_deficit / cap,
-                st.v2g_margin / cap,
                 st.p_ch / cap,
                 st.p_dis / cap,
                 st.target / cap,

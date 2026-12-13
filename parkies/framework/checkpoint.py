@@ -10,7 +10,7 @@ import numpy as np
 
 from parkies.core.diagnostics import note_failure
 from parkies.framework.evaluate import compute_metrics, rollout_agent
-from parkies.framework.io import _metric_value
+from parkies.core.numeric import first_num as _metric_value
 from parkies.framework.setup import make_env
 from parkies.metrics.schema import FeasibilityThresholds
 from parkies.core.numeric import to_float_or_none
@@ -142,7 +142,8 @@ def score_of(metrics: Dict[str, Any],
 
 def validate_agent_v72(agent: Any, seed: int, lyapunov_enabled: bool,
                        ly_safety_layer: bool,
-                       cfg_overrides: Optional[Dict[str, Any]] = None
+                       cfg_overrides: Optional[Dict[str, Any]] = None, *,
+                       validation_scenes: tuple[int, int, int] | None = None,
                        ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """在固定的 3 个验证种子上评估，作为检查点选择依据。
 
@@ -152,11 +153,20 @@ def validate_agent_v72(agent: Any, seed: int, lyapunov_enabled: bool,
       per_seed 分支），避免有符号量跨种子抵消。
     """
     vals: List[Dict[str, Any]] = []
-    for vs in (1001, 1002, 1003):
-        eval_cfg, eval_env = make_env(seed + vs, lyapunov_enabled=lyapunov_enabled,
-                                      ly_safety_layer=ly_safety_layer,
-                                      overrides=cfg_overrides)
+    if validation_scenes is None:
+        cases = [(seed + offset, cfg_overrides) for offset in (1001, 1002, 1003)]
+    else:
+        if len(validation_scenes) != 3 or len(set(validation_scenes)) != 3:
+            raise ValueError("Expected three distinct validation scenes")
+        cases = [(v, dict(cfg_overrides or {}, scenario_seed=v)) for v in validation_scenes]
+    for env_seed, overrides in cases:
+        eval_cfg, eval_env = make_env(env_seed, lyapunov_enabled, ly_safety_layer, overrides)
         vals.append(compute_metrics(rollout_agent(eval_env, agent), eval_cfg, eval_env))
+    return validation_summary(vals), vals
+
+
+def validation_summary(vals):
+    """学习策略和固定预算共用先逐日判断可行性再汇总的评分。"""
     keys = sorted(set().union(*(v.keys() for v in vals)))
     out: Dict[str, Any] = {}
     for k in keys:
@@ -170,7 +180,8 @@ def validate_agent_v72(agent: Any, seed: int, lyapunov_enabled: bool,
     out["score"] = out["CheckpointScore"]
     out["SelectionProtocol"] = "feasibility_first_v1"
     out["PaperScore"] = out.get("PaperScore", 0.0)
-    return out, vals
+    return out
+
 
 def final_same_seed_metrics(agent: Any, seed: int, lyapunov_enabled: bool,
                             ly_safety_layer: bool,

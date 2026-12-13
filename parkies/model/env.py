@@ -119,15 +119,6 @@ class ParkIESEnv:
             return float(self.mu_grid_profile[min(int(t), len(self.mu_grid_profile) - 1)])
         return float(self.carbon.mu_grid(pv, wt, total_load))
 
-
-
-
-
-
-
-
-
-
     # HVAC / EV / BES / 协调的资源逻辑在 parkies/model/resources/*.py 与
     # coordination/marginal.py，调用点一律显式写 _hvac_res.fn(self, ...) 等。
 
@@ -182,11 +173,7 @@ class ParkIESEnv:
         # Light recovery debt from previous V2G discharge.
         # This is used only as a charging marginal-value signal, not as a hard
         # constraint, so it will not force charging in unsafe/expensive periods.
-        self.ev_v2g_recovery_debt = [0.0] * self.ev.n_types
         return self._state()
-
-
-
 
     def _grid_import_cap(self, t: int) -> float:
         cap = float(self.cfg.grid_contract_cap)
@@ -213,26 +200,19 @@ class ParkIESEnv:
             ev_cap += max(st.cap, 1.0)
             ev_gap += max(0.0, st.service_deficit)
             ev_v2g += max(0.0, st.v2g_margin)
-            ev_must += st.required_kw(self.ev.eta_ch, cfg.dt, st.urgent_deficit)
+            ev_must += st.urgent_kw
+        if cfg.omit_signal == "D":
+            ev_must = ev_gap = ev_v2g = 0.
         load_ref = max(base + hvac + ev_must, 1.0)
         grid_cap = max(self._grid_import_cap(k), 1.0)
         return [
-            (pv + wt) / load_ref,
-            _ev_res._ev_grid_headroom(self, k) / grid_cap,
+            0. if cfg.omit_signal == "R" else (pv + wt) / load_ref,
+            0. if cfg.omit_signal == "R" else _ev_res._ev_grid_headroom(self, k) / grid_cap,
             hvac / grid_cap,
             ev_must / grid_cap,
             ev_gap / max(ev_cap, 1.0),
             ev_v2g / max(ev_cap, 1.0),
         ]
-
-
-
-
-
-
-
-
-
 
     def _coord_signal(self, signal) -> dict:
         """RPCD 标量归一化（实现见 coordination/signals.py）。"""
@@ -242,9 +222,6 @@ class ParkIESEnv:
     def _queue_shadow_prices(self) -> dict:
         """四类核心队列的归一化影子价格（实现见 queues.py）。"""
         return self.queues.shadow_prices()
-
-
-
 
     def _baseline_basic_state(self):
         """Basic physical observation for strict DRL baselines.
@@ -317,6 +294,12 @@ class ParkIESEnv:
                d["price"][t]/1.2, d["pv"][t]/300, self.wt_power[t]/max(self.wt.rated,1),
                (d["tout"][t]-25)/10, d["base"][:,t].sum()/250,
                _mu_state/0.8]
+        if cfg.omit_signal == "P":
+            arr[2] = 0.
+        elif cfg.omit_signal == "R":
+            arr[3:5] = [0., 0.]
+        elif cfg.omit_signal == "C":
+            arr[7] = 0.
         ev_states = self.ev_ctrl.all_states(self, t)
         # Carbon-load signal features: dynamic carbon factor should guide flexible
         # load shifting, but should not appear as several duplicated reward terms.
@@ -343,16 +326,19 @@ class ParkIESEnv:
         arr += list(np.clip(self.queues.comfort / _QN["comfort"], 0, 5)) + [min(self.queues.grid / _QN["grid"], 5)]
         arr += [min(self.queues.bes / _QN["bes"], 5)]
         # EV 状态以截止压力为主；q_ev_demand 仅作诊断/惩罚项。
-        arr += [min(q / _QN["ev_deadline"], 5) for q in self.queues.ev_deadline]
-        arr += [min(q / _QN["ev_demand"], 5) for q in self.queues.ev_demand]
+        deadline = [min(q / _QN["ev_deadline"], 5) for q in self.queues.ev_deadline]
+        arr += [0.] * len(deadline) if cfg.omit_signal == "D" else deadline
+        demand = [min(q / _QN["ev_demand"], 5) for q in self.queues.ev_demand]
+        arr += [0.] * len(demand) if cfg.omit_signal == "D" else demand
         # Scenario descriptors expose whether the episode is low-RES, high-HVAC,
         # grid-tight, EV-deadline-heavy or V2G-rich.
         arr += self._scenario_state_features(t, ev_states)
         # Per-type EV future features: availability, recoverability, deadline risk,
         # power/capacity and V2G margin.
-        arr += self.ev_ctrl.state_features(ev_states)
-        arr += [min(self.queues.carbon / _QN["carbon_queue"], 5), min(self.queues.peak / _QN["peak"], 5), min(self.queues.subsidy / _QN["subsidy"], 5)]
-        arr += [max(0,(0.4*cfg.n_buildings-self.cum_emission)/(1+0.4*cfg.n_buildings))]
+        arr += self.ev_ctrl.state_features(ev_states, hide_deadline=cfg.omit_signal == "D")
+        arr += [0. if cfg.omit_signal == "C" else min(self.queues.carbon / _QN["carbon_queue"], 5),
+                min(self.queues.peak / _QN["peak"], 5), min(self.queues.subsidy / _QN["subsidy"], 5)]
+        arr += [0. if cfg.omit_signal == "C" else max(0,(0.4*cfg.n_buildings-self.cum_emission)/(1+0.4*cfg.n_buildings))]
         return np.array(arr, dtype=np.float32)
 
     @staticmethod
@@ -373,14 +359,6 @@ class ParkIESEnv:
         except Exception:
             return 0.0
 
-
-
-
-
-
-
-
-
     def _gsaom_is_active(self) -> bool:
         """Common switch for device/carbon GSAOM filters.
 
@@ -393,9 +371,6 @@ class ParkIESEnv:
         if bool(cfg.gsaom_apply_to_lyapunov_only):
             active = active and bool(cfg.lyapunov_enabled)
         return bool(active)
-
-
-
 
     def step(self, action):
         """执行一个调度步。

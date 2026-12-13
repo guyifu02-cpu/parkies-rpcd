@@ -211,17 +211,9 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
             if not bool(getattr(st, "available", False)):
                 actions[i] = 0.0
                 continue
-            dep = _ev._ev_next_departure_slot(env, i, int(t))
-            if dep is None:
-                raise ValueError("available vehicle has no departure")
-            dep_by[i] = float(dep)
-            p_ch = max(float(getattr(st, "p_ch", 0.0)), 1e-9)
-            p_dis = max(float(getattr(st, "p_dis", 0.0)), 1e-9)
-            target = float(getattr(st, "target", getattr(st, "soc_ref", 0.0)))
-            soc0 = float(getattr(st, "soc", 0.0))
-            # target includes all outstanding driving up to departure once.
-            future_charge_e = st.current_window_recover
-            margin_e = soc0 + future_charge_e - target - margin_kwh
+            dep_by[i] = t + st.connected_slots - 1
+            p_ch, p_dis = st.p_ch, st.p_dis
+            margin_e = st.departure_margin(margin_kwh)
             required_kw = st.required_kw(eta_ch, dt, -margin_e)
             req_kw_by[i] = float(required_kw)
             a0 = float(actions[i])

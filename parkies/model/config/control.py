@@ -26,7 +26,6 @@ class RPCDConfig:
     coord_qb_norm: float = 80.0
     coord_qev_norm: float = 80.0
     mv_action_bias: float = 0.35
-    mv_balance_tolerance_kw: float = 5.0
     rpcd_carbon_queue_warm_start: float = 0.0
     rpcd_carbon_queue_daily_margin: float = 0.0
     renewable_low_quantile: float = 0.30
@@ -47,20 +46,10 @@ class RPCDConfig:
     mv_qc_w: float = 0.45
     mv_hvac_q_w: float = 0.65
     mv_bes_q_w: float = 0.75
-    mv_ev_q_ch_w: float = 1.35
-    mv_ev_q_dis_w: float = 2.40
     mv_sat_w: float = 0.55
     mv_depletion_w: float = 0.60
     mv_bes_carbon_w: float = 1.20
-    mv_ev_carbon_w: float = 1.40
-    mv_ev_soft_pressure_w: float = 1.00
-    mv_ev_pressure_dis_w: float = 1.60
-    mv_ev_deg_dis_w: float = 0.30
     mv_low_positive_threshold: float = 0.02
-    mv_ev_trade_reserve_w: float = 0.45
-    mv_ev_v2g_potential_w: float = 0.25
-    mv_ev_v2g_opp_w: float = 0.0
-    mv_ev_recovery_debt_w: float = 0.25
 
 
 @dataclass(slots=True)
@@ -71,7 +60,6 @@ class LyapunovConfig:
     V_medium: float = 0.8
     V_slow: float = 8.0
     V_comfort: float = 1.0
-    baseline_drop_queue_state: bool = True
     comfort_queue_gain: float = 0.25
     peak_queue_eps: float = 300.0
     drift_scale: float = 2.0
@@ -136,7 +124,6 @@ class RewardConfig:
     """即时、长期与基线目标的权重。"""
 
     baseline_ev_v2g_surplus_margin_frac: float = 0.0
-    baseline_ev_v2g_min_value: float = 0.0
     cost_scale: float = 120.0
     comfort_scale: float = 1.0
     soc_scale: float = 45.0
@@ -149,13 +136,10 @@ class RewardConfig:
     baseline_reward_mode: str = "instant_control_with_ev_user_service"
     baseline_instant_carbon_w: float = 1.0
     baseline_instant_comfort_w: float = 2.0
-    baseline_bes_mid_soc_w: float = 0.0
     baseline_ev_user_service_w: float = 120.0
     baseline_ev_user_service_linear_w: float = 45.0
     baseline_ev_user_service_power_w: float = 6.0
     baseline_ev_action_tracking_w: float = 18.0
-    baseline_ev_low_value_charge_credit_w: float = 0.0
-    baseline_ev_high_value_charge_penalty_w: float = 0.0
     baseline_ev_v2g_service_w: float = 18.0
     baseline_ev_v2g_action_tracking_w: float = 10.0
     gta_precool_bonus_w: float = 0.05
@@ -174,10 +158,6 @@ class RewardConfig:
     grid_ramp_core_w: float = 0.050
     bes_switch_w: float = 0.006
     coord_trim_penalty_w: float = 0.020
-    ev_v2g_opp_q_penalty_w: float = 0.70
-    ev_v2g_opp_pressure_penalty_w: float = 0.50
-    v2g_service_risk_cost_w: float = 0.06
-    v2g_queue_risk_cost_w: float = 0.02
     ev_deadline_cost_w: float = 0.0
     ev_recover_cost_w: float = 1.0
     ev_service_cost_w: float = 1.0

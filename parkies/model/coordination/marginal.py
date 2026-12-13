@@ -15,14 +15,15 @@ from parkies.model.coordination.signals import build_signals as _build_signals
 
 
 class CandidateCollector:
-    """收集三类资源给出的候选动作，并施加统一的"正边际价值"门槛。"""
+    """单向请求按边际价值排序，双向冲突才用经济门槛仲裁。"""
 
-    def __init__(self, cfg: Any):
+    def __init__(self, cfg: Any, *, directed=()):
+        self.directed = directed
         self.items: List[Dict[str, Any]] = []
         self.threshold = float(cfg.mv_low_positive_threshold)
 
     def add(self, kind: str, idx: int, direction: str, mv: float, pmax: float, group: Optional[str] = None) -> None:
-        if pmax > 1e-9 and float(mv) > self.threshold:
+        if pmax > 1e-9 and (kind in self.directed or float(mv) > self.threshold):
             self.items.append(
                 {"kind": kind, "idx": idx, "dir": direction, "mv": float(mv), "pmax": float(pmax), "group": group}
             )
@@ -78,7 +79,7 @@ def allocate(
     candidates,
     *,
     env,
-    cfg,
+    cfg=None,
     envlp,
     ev_states,
     t,
@@ -93,20 +94,24 @@ def allocate(
     p_net,
     group_left,
     diag,
-    renewable_score,
-    qC_norm,
+    renewable_score=None,
+    qC_norm=None,
 ):
-    """稳定降序分配。只对实际分得的功率扣减预算并检查提前停止条件。"""
+    """稳定降序分配。各设备预算独立，净负荷过零不应截断其他资源的请求。"""
     diag["mv_candidate_count"] = len(candidates)
+    storage_discharging = bd > 0
     for c in sorted(candidates, key=lambda item: item["mv"], reverse=True):
         group = c.get("group")
         if group and group_left.get(group, 0.0) <= 1e-9:
             continue
         used = min(float(c["pmax"]), float(group_left.get(group, c["pmax"])))
-        if used <= 1e-9:
-            continue
         charge = c["dir"] == "ch"
         kind = c["kind"]
+        # 无售电收益。放电只抵消剩余净需求，后续充电仍可继续分配。
+        if not charge and (kind != "hvac" or storage_discharging):
+            used = min(used, max(0., p_net))
+        if used <= 1e-9:
+            continue
         if kind == "hvac":
             hp, used = _allocate_hvac(env, t, signal, envlp, hp, int(c["idx"]), charge, used)
             if used <= 1e-9:
@@ -130,11 +135,10 @@ def allocate(
             diag["mv_charge_kw"] += float(used)
             p_net += float(used)
         else:
+            storage_discharging |= kind != "hvac"
             diag["mv_discharge_kw"] += float(used)
             p_net -= float(used)
         group_left[group] = max(0.0, group_left.get(group, 0.0) - used)
-        if abs(p_net) <= float(cfg.mv_balance_tolerance_kw) and renewable_score < 0.20 and qC_norm < 0.1:
-            break
     return hp, bc, bd, ev_actions, p_net, group_left, diag
 
 
@@ -190,22 +194,10 @@ def _initial_diagnostics(envlp, intent):
         "mv_candidate_count": 0,
         "mv_charge_kw": 0.0,
         "mv_discharge_kw": 0.0,
-        "EV_GlobalV2GBlockedByQ": 0,
-        "EV_TypeV2GBlockedByMust": 0,
-        "EV_TypeV2GBlockedByPressure": 0,
         "EV_FlexBudgetUsed": 0.0,
         "EV_V2GBudgetUsed": 0.0,
         "EV_ActionFlexIntent": float(intent.get("ev_flex", 0.0)),
         "EV_ActionV2GIntent": float(intent.get("ev_v2g", 0.0)),
-        "EV_V2GOppScore": 0.0,
-        "EV_V2GFutureOpp": 0.0,
-        "EV_V2GOpportunityFloorKW": 0.0,
-        "EV_V2GGlobalBudgetScale": 1.0,
-        "EV_V2GRecoveryDebtKWh": 0.0,
-        "EV_V2GProfitNetMean": 0.0,
-        "EV_V2GProfitNetMax": 0.0,
-        "EV_V2GProfitBudgetKW": 0.0,
-        "EV_V2GProfitFutureEff": 0.0,
     }
 
 
@@ -233,26 +225,28 @@ def resource_capacities(envlp):
     }
 
 
-def resource_budgets(cfg, intent, envlp, sig, outlook, diag):
-    """对六个动作分别限幅，按物理包络解码功率，再调整 EV 预算。"""
+def resource_budgets(cfg, intent, envlp):
+    """对六个动作分别限幅，按物理包络解码功率，再应用资源消融开关。"""
     capacities = resource_capacities(envlp)
     budgets = {name: float(np.clip(intent.get(name, 0.0), 0.0, 1.0)) * float(cap) for name, cap in capacities.items()}
-    score = v2g.opportunity_score(cfg, sig, envlp)
-    diag["EV_V2GOppScore"] = score
-    budgets["ev_v2g"] = v2g.discharge_budget(cfg, sig, envlp, outlook, budgets["ev_v2g"], score, diag)
     if not cfg.exp_ev_flexible or not cfg.exp_v2g_enabled:
         budgets["ev_v2g"] = 0.0
     if not cfg.exp_ev_flexible:
         budgets["ev_flex"] = 0.0
-    return budgets, score
+    return budgets
 
 
-def _build_candidates(cfg, soc, sig, envlp, intent, budgets, ev_states, must, outlook, score, diag):
+def _build_candidates(cfg, soc, sig, envlp, intent, budgets, ev_states, must):
     # 同分时由插入顺序决定优先级，先 HVAC、再 BES、最后 EV。
-    cand = CandidateCollector(cfg)
+    # 聚合策略已确定 HVAC、BES 的方向。EV 由同一车型的充放互斥和经济门槛约束。
+    directed = {"ev"}
+    for kind in ("hvac", "bes"):
+        if min(budgets[kind + "_ch"], budgets[kind + "_dis"]) <= 0:
+            directed.add(kind)
+    cand = CandidateCollector(cfg, directed=directed)
     _hvac_res.add_candidates(cand, cfg, sig, envlp, intent, budgets["hvac_ch"], budgets["hvac_dis"])
     _bes_res.add_candidates(cand, cfg, soc, sig, envlp, intent, budgets["bes_ch"], budgets["bes_dis"])
-    ev_bids.add_candidates(cand, cfg, sig, envlp, intent, budgets, ev_states, must, outlook, score, diag)
+    ev_bids.add_candidates(cand, envlp, budgets, ev_states, must)
     return cand.items
 
 
@@ -310,27 +304,19 @@ def marginal_algorithm(
     )
     diag = _initial_diagnostics(envlp, intent)
     sig = _build_signals(env, signal, bs=bs, hp=hp, pv=pv, wt=wt, envlp=envlp)
-    outlook = v2g.forecast(
-        cfg,
-        t,
-        env.data["price"],
-        getattr(env, "mu_grid_profile", None),
-        getattr(env, "ev_v2g_recovery_debt", ()),
-        len(ev_states),
-        env.ev.eta_ch,
-        env.ev.eta_dis,
-        signal,
-        sig,
-        diag,
-    )
     must, ch, dis, ev_actions = _mandatory_charging(envlp, ev_states)
-    budgets, score = resource_budgets(cfg, intent, envlp, sig, outlook, diag)
-    candidates = _build_candidates(cfg, env.soc, sig, envlp, intent, budgets, ev_states, must, outlook, score, diag)
+    budgets = resource_budgets(cfg, intent, envlp)
+    # 阶段 2 已安排 BES 的刚性恢复量，策略指定的是总充电功率。
+    if bc > 0:
+        budgets["bes_ch"] = max(0., budgets["bes_ch"] - bc)
+        budgets["bes_dis"] = 0.
+    if budgets["ev_v2g"] > 0 and v2g.cycle_margin(cfg, t, env.data["price"]) <= 0:
+        budgets["ev_v2g"] = 0.
+    candidates = _build_candidates(cfg, env.soc, sig, envlp, intent, budgets, ev_states, must)
     # 初始净负荷 sig.p_net0 已含强制充电量。
     hp, bc, bd, ev_actions, _, _, diag = allocate(
         candidates,
         env=env,
-        cfg=cfg,
         envlp=envlp,
         ev_states=ev_states,
         t=t,
@@ -342,11 +328,9 @@ def marginal_algorithm(
         ch=ch,
         dis=dis,
         must=must,
-        p_net=sig.p_net0,
+        p_net=sig.p_net0 + bc - bd,
         group_left=budgets,
         diag=diag,
-        renewable_score=sig.renewable,
-        qC_norm=sig.qC,
     )
     return _dispatch_result(env, t, hp, bc, bd, ev_actions, diag, hvac_enabled, comfort_on, hvac_min)
 

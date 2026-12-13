@@ -167,12 +167,14 @@ def state_features(env: Any, t: int) -> list[float]:
 
 
 def add_candidates(cand, cfg, sig, envlp, intent, hvac_ch_budget: float, hvac_dis_budget: float) -> None:
-    """HVAC 簇级候选：每个簇在"充/放"两个方向里保留边际价值更高的一侧。
+    """HVAC 只在请求的方向上排列楼簇优先级，兼容双向请求。
 
     边际价值 = 共享信号（低碳/可再生/电价/碳价/队列）× 权重
              + 簇特征（ESOC 充盈度、与目标的偏差）
              + Actor 意图偏置
     """
+    if max(hvac_ch_budget, hvac_dis_budget) <= 0:
+        return
     qT_scale = max(float(cfg.coord_qt_norm), 1.0)
     n_cl = len(envlp.hvac_ch_max_by_cluster)
     for ci in range(n_cl):
@@ -188,7 +190,7 @@ def add_candidates(cand, cfg, sig, envlp, intent, hvac_ch_budget: float, hvac_di
                    + float(cfg.mv_energy_balance_gain) * sig.surplus
                    - float(cfg.mv_sat_w) * fullness
                    + 0.25 * max(target - esoc, 0.0)
-                   + float(cfg.mv_action_bias) * float(intent.get("hvac_ch", 0.0)))
+                   + float(cfg.mv_action_bias) * float(intent.get("hvac_ch", 0.0))) if hvac_ch_budget > 0 else -np.inf
         base_dis = (float(cfg.mv_highcarbon_w) * sig.highcarbon
                     + float(cfg.mv_price_w) * sig.price
                     + float(cfg.mv_qc_w) * sig.qC
@@ -196,7 +198,7 @@ def add_candidates(cand, cfg, sig, envlp, intent, hvac_ch_budget: float, hvac_di
                     - float(cfg.mv_hvac_q_w) * qti
                     - float(cfg.mv_depletion_w) * depletion
                     + 0.25 * max(esoc - target, 0.0)
-                    + float(cfg.mv_action_bias) * float(intent.get("hvac_dis", 0.0)))
+                    + float(cfg.mv_action_bias) * float(intent.get("hvac_dis", 0.0))) if hvac_dis_budget > 0 else -np.inf
         if base_ch >= base_dis:
             cand.add("hvac", ci, "ch", base_ch,
                      min(float(envlp.hvac_ch_max_by_cluster[ci]), hvac_ch_budget), "hvac_ch")

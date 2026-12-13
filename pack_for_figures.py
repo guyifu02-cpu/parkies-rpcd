@@ -7,7 +7,6 @@
     ├─ E02_E2_training_curves/
     │     ├─ raw/train_episode_logs/*.csv
     │     ├─ tables/E2_train_episode_log.csv
-    │     └─ tables/E2_constraint_cost_log.csv
     └─ E07_E7_queue_action_trace/tables/E7_trace_timeseries_绘图版.csv
 
 而实验跑出来的是::
@@ -42,12 +41,6 @@ META_DEFAULTS = {
 
 # 我们的列名 -> 论文归档列名
 ALGO2NAME = {"lyddpg": "RPCD-LyDDPG", "ddpg": "DDPG", "td3": "TD3", "sac": "SAC"}
-
-RENAME_E2 = {
-    "ViolationFOM": "ConstraintCost_Total",
-    "CumulativeViolationFOM": "CumulativeConstraintCost_Total",
-}
-
 
 def _read(path: pathlib.Path) -> tuple[list[str], list[dict]]:
     with path.open(encoding="utf-8-sig") as f:
@@ -116,7 +109,7 @@ def pack_e7(run_dir: pathlib.Path) -> bool:
 
 # ---------------------------------------------------------------- E2
 def pack_e2(run_dir: pathlib.Path) -> bool:
-    """E2：逐轮日志 -> raw/，并从逐轮日志派生逐回合的约束成本表。"""
+    """E2：逐轮日志 -> raw/。"""
     base = run_dir / "E02_E2_training_curves"
 
     # 只取本次输出目录里的 E2_* 产物（避免混入 junction 指向的归档）
@@ -133,7 +126,6 @@ def pack_e2(run_dir: pathlib.Path) -> bool:
         old.unlink()
     all_rows: list[dict] = []
     fields: list[str] = []
-    cost_rows: list[dict] = []
     for p in logs:
         f_, r_ = _read(p)
         fields = fields or f_
@@ -142,25 +134,9 @@ def pack_e2(run_dir: pathlib.Path) -> bool:
         _write(dst / p.name, f_, r_)
         all_rows.extend(r_)
 
-        # 逐回合约束成本（ConstraintCost_Total = ViolationFOM）
-        cum = 0.0
-        for row in sorted(r_, key=lambda x: int(float(x.get("episode", 0) or 0))):
-            v = float(row.get("ViolationFOM", 0.0) or 0.0)
-            cum += v
-            c = dict(row)
-            c["ConstraintCost_Total"] = v
-            c["CumulativeConstraintCost_Total"] = cum
-            c["CheckpointViolationFOM"] = row.get("CheckpointViolationFOM", row.get("ViolationFOM", 0.0))
-            cost_rows.append(c)
-
     _write(base / "tables" / "E2_train_episode_log.csv", fields, all_rows)
     print(f"  E2 : {len(logs)} 个逐轮日志 -> raw/train_episode_logs/  ({len(all_rows)} 行)")
 
-    if cost_rows:
-        cf = list(cost_rows[0].keys())
-        cf = _fill_meta(cf, cost_rows, "E2")
-        _write(base / "tables" / "E2_constraint_cost_log.csv", cf, cost_rows)
-        print(f"  E2 : 派生逐回合约束成本 -> tables/E2_constraint_cost_log.csv  ({len(cost_rows)} 行)")
     return True
 
 

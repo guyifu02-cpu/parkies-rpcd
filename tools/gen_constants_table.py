@@ -43,6 +43,21 @@ VARIANT_KEYS = {"dt", "hvac_schedule", "gsaom_hvac_guard_enabled",
                 "rpcd_carbon_queue_warm_start", "thermal_chi"}
 
 
+# 原先由重复默认赋值隐式放开的实验旋钮，删除重复项后仍允许显式覆盖。
+VARIANT_KEYS.update({
+    "V_fast", "baseline_ev_action_tracking_w", "baseline_ev_user_service_linear_w",
+    "baseline_ev_user_service_power_w", "baseline_ev_user_service_w",
+    "baseline_ev_v2g_action_tracking_w", "baseline_ev_v2g_service_w", "baseline_instant_carbon_w",
+    "baseline_instant_comfort_w", "bes_peak_support_enabled", "carbon_cost_scale", "carbon_mu_high",
+    "carbon_mu_low", "cost_scale", "ev_hard_soc_margin", "ev_must_charge_priority",
+    "ev_queue_arrival_base", "ev_reserve_margin", "ev_service_flex_split", "ev_v2g_ref_relax",
+    "grid_import_envelope_enabled", "gta_precool_temp", "gta_release_temp",
+    "nonurgent_charge_budget_enabled", "renewable_carbon_intensity", "renewable_charge_weight",
+    "renewable_curtail_penalty", "renewable_curtail_scale", "renewable_discharge_weight",
+    "renewable_intensity_blend", "storage_carbon_init", "use_grid_queue_in_core",
+})
+
+
 def _format_value(v) -> str:
     import numpy as np
 
@@ -59,15 +74,14 @@ def _dynamic_override_keys() -> set:
     """实际遍历全部实验用例，收集真实出现过的 override 键。
 
     静态正则扫不到"通过元组/字典动态拼出来"的 override（例如 E9 的
-    ``("V_comfort", 1.00)``），必须以运行时用例为准。
+    ``("queue_drift_comfort_scale", 1.00)``），必须以运行时用例为准。
     """
     import experiments as E
 
     keys = set()
-    for _eid, exp in E.EXPERIMENTS.items():
-        cases = exp.cases() if callable(exp.cases) else exp.cases
-        for c in cases:
-            keys.update((getattr(c, "overrides", {}) or {}).keys())
+    for exp in E.EXPERIMENTS.values():
+        for case in exp.resolve_cases():
+            keys.update(case.overrides)
     return keys
 
 
@@ -75,7 +89,7 @@ def compute_constants() -> tuple[set, set]:
     """返回 (常量字段集合, 旋钮字段集合)。
 
     判定 = 静态扫描(specs/experiments/setup/cases 里从未赋值)
-          且 运行时扫描(238 个实验用例的 overrides 里从未出现)。
+          且 运行时扫描(全部实验用例的 overrides 里从未出现)。
     """
     cfg = CampusConfig()
     fields = set(cfg.flat_values())

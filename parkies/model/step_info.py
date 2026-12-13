@@ -133,12 +133,8 @@ def _coordination(info, audit: AuditState):
     info.update(_rounded(diag, 3, "ges_ev_laxity_min", "ges_ev_laxity_mean"))
     info.update(_rounded(diag, 5, "ges_ev_carbon_value", "ges_ev_flexibility"))
     info.update(_rounded(diag, 6, "ges_ev_soft_pressure", "ges_ev_soft_pressure_max"))
-    info.update(_flags(diag, "EV_GlobalV2GBlockedByQ", "EV_TypeV2GBlockedByMust", "EV_TypeV2GBlockedByPressure"))
     info.update(_rounded(diag, 3, "EV_FlexBudgetUsed", "EV_V2GBudgetUsed"))
-    info.update(_rounded(diag, 5, "EV_ActionFlexIntent", "EV_ActionV2GIntent", "EV_V2GOppScore", "EV_V2GFutureOpp"))
-    info.update(_rounded(diag, 3, "EV_V2GOpportunityFloorKW"))
-    info.update(EV_V2GGlobalBudgetScale=round(float(diag.get("EV_V2GGlobalBudgetScale", 1.0)), 5))
-    info.update(_rounded(diag, 3, "EV_V2GRecoveryDebtKWh"))
+    info.update(_rounded(diag, 5, "EV_ActionFlexIntent", "EV_ActionV2GIntent"))
 
 
 def _actions(info, ctx: StepContext, intent: ActionState, res: ResourceState, audit: AuditState):

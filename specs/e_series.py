@@ -9,7 +9,7 @@ from specs.ev import _ev_profile_private_dominant, _ev_profile_public_service, _
 
 
 @as_cases("pair")
-def generalization_scenario_specs(include_boundary: bool = False) -> List[Tuple[str, Dict]]:
+def generalization_scenario_specs() -> List[Tuple[str, Dict]]:
     """E3 typical-scenario generalization specs with scenario-specific carbon quotas.
 
     E3 remains a zero-shot typical operating-condition generalization test, not
@@ -37,13 +37,7 @@ def generalization_scenario_specs(include_boundary: bool = False) -> List[Tuple[
         ("G11_EVPublicService", dict(config="G11_EVPublicService", scenario_group="EV_fleet", scenario_name="ev_public_service", ev_types=_ev_profile_public_service(), carbon_daily_quota=10200.0)),
         ("G12_EVLowV2GWillingness", dict(config="G12_EVLowV2GWillingness", scenario_group="EV_fleet", scenario_name="ev_low_v2g_willingness", carbon_daily_quota=9500.0, ev_types=tuple((x[0], x[1], x[2], x[3], max(1.0, x[4]*0.30), x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12]*0.30, x[13]) for x in _scale_ev_types(count_scale=1.20)))),
     ]
-    # Optional stress-boundary cases are not part of the E3 main text.  They keep
-    # explicit quotas only to avoid falling back to the loose normal-base 12000.
-    boundary = [
-        ("G5_HighLoadDay", dict(config="G5_HighLoadDay", scenario_group="stress_boundary", scenario_name="high_load", base_load_scale=1.25, grid_contract_cap=2400.0, carbon_daily_quota=12800.0)),
-        ("G13_CombinedStressDay", dict(config="G13_CombinedStressDay", scenario_group="stress_boundary", scenario_name="cloudy_high_carbon_hot_ev", pv_peak_kw=650.0, wt_rated=300.0, base_load_scale=1.18, hot_day_delta=3.0, external_mu_base=0.62, external_mu_min=0.42, external_mu_max=0.92, ev_types=_ev_profile_taxi_like(target_delta=0.08, init_delta=-0.06), carbon_daily_quota=12600.0)),
-    ]
-    return typical + (boundary if include_boundary else [])
+    return typical
 
 
 @as_cases("leveled")
@@ -98,16 +92,8 @@ def robustness_extended_specs(levels=None) -> List[Tuple[str, str, float, Dict]]
 
 @as_cases("leveled")
 def constraint_pressure_specs() -> List[Tuple[str, str, float, Dict]]:
-    """E5 pressure-boundary specs.
-
-    E5 deliberately crosses the feasible boundary.  Unlike E4, these scenarios
-    are not all expected to succeed; they identify when carbon, EV service, BES
-    recovery, HVAC comfort and compound pressures move from feasible to
-    infeasible.
-    """
-    specs: List[Tuple[str, str, float, Dict]] = [
-        ("nominal", "CP0_Nominal_C8800", 0.0, dict(config="CP0_Nominal_C8800", carbon_daily_quota=8800.0)),
-    ]
+    """图 4-8 四个面板和正文讨论的 BES 恢复容差。"""
+    specs = []
 
     for quota in (9000.0, 8800.0, 8600.0, 8400.0, 8200.0, 8000.0):
         specs.append(("carbon_quota", f"CarbonQuota_{int(quota)}", quota, dict(
@@ -161,28 +147,6 @@ def constraint_pressure_specs() -> List[Tuple[str, str, float, Dict]]:
             comfort_queue_gain=0.32, carbon_daily_quota=quota, config=f"ComfortBandNarrow_{delta:.1f}C"
         )))
 
-    # HVAC comfort boundary B: pure thermal-load stress.  High levels raise both
-    # outdoor-temperature pressure and internal gains; quotas are loose to avoid
-    # conflating thermal comfort failure with carbon-budget failure.
-    for delta, quota, ig in ((1.0, 9800.0, 1.04), (2.0, 10600.0, 1.08), (3.0, 11300.0, 1.12),
-                            (4.0, 12000.0, 1.16), (5.0, 13200.0, 1.24),
-                            (6.0, 14400.0, 1.30), (7.0, 15600.0, 1.36),
-                            (8.0, 16800.0, 1.42)):
-        specs.append(("thermal_stress", f"ThermalStress_{delta:.1f}C", delta, dict(
-            hot_day_delta=delta, internal_gain_scale=ig,
-            comfort_queue_gain=0.32, carbon_daily_quota=quota, config=f"ThermalStress_{delta:.1f}C"
-        )))
-
-    combined_specs = [
-        ("Combined_Mild", 0.25, dict(carbon_daily_quota=9000.0, ev_types=_scale_ev_types(target_delta=0.05), hot_day_delta=1.0)),
-        ("Combined_Medium", 0.50, dict(carbon_daily_quota=8800.0, ev_types=_scale_ev_types(target_delta=0.10), bes_soc_ref=550.0, hot_day_delta=2.0)),
-        ("Combined_Hard", 0.75, dict(carbon_daily_quota=8600.0, ev_types=_scale_ev_types(target_delta=0.15), bes_soc_ref=580.0, hot_day_delta=3.0)),
-        ("Combined_Extreme", 1.00, dict(carbon_daily_quota=8400.0, ev_types=_scale_ev_types(target_delta=0.20), bes_soc_ref=600.0, hot_day_delta=4.0)),
-    ]
-    for name, lv, ov in combined_specs:
-        d = dict(ov)
-        d.update(config=name, scenario_name=name, internal_gain_scale=d.get("internal_gain_scale", 1.12), comfort_queue_gain=0.32)
-        specs.append(("combined_pressure", name, lv, d))
     return specs
 
 
@@ -206,17 +170,10 @@ def resource_ablation_specs() -> List[Tuple[str, Dict]]:
 
 
 @as_cases("pair")
-def r_signal_definition_specs() -> List[Tuple[str, Dict]]:
-    return [
-        ("R0_raw_PVWT", dict(rpcd_net_renewable_enabled=False, ev_must_charge_in_renewable_signal=False, hvac_base_in_renewable_signal=False, config="R0_raw_PVWT")),
-        ("R1_minus_base", dict(rpcd_net_renewable_enabled=True, ev_must_charge_in_renewable_signal=False, hvac_base_in_renewable_signal=False, config="R1_minus_base")),
-        ("R2_minus_base_HVAC", dict(rpcd_net_renewable_enabled=True, ev_must_charge_in_renewable_signal=False, hvac_base_in_renewable_signal=True, config="R2_minus_base_HVAC")),
-        ("R3_net_RES_full", dict(rpcd_net_renewable_enabled=True, ev_must_charge_in_renewable_signal=True, hvac_base_in_renewable_signal=True, config="R3_net_RES_full")),
-    ]
-
-
-def safe_generalization_specs(include_boundary: bool = False) -> List[Tuple[str, Dict]]:
-    return generalization_scenario_specs(include_boundary=include_boundary)
+def signal_ablation_specs():
+    """图 4-11、4-12。物理结算和安全约束使用完整数据。"""
+    names = ("S0_Full_RPCD", "S1_no_R_renewable", "S2_no_P_price", "S3_no_C_carbon", "S4_no_D_deadline")
+    return [(name, dict(omit_signal=key)) for name, key in zip(names, ("", "R", "P", "C", "D"))]
 
 
 def safe_robustness_specs(levels=(0.1, 0.2, 0.3)) -> List[Tuple[str, str, float, Dict]]:
@@ -292,26 +249,4 @@ def safe_lyapunov_parameter_specs() -> List[Tuple[str, str, float, Dict]]:
                 ),
             ))
 
-    v_base = {
-        "comfort": ("V_comfort", 1.00),
-        "medium": ("V_medium", 0.90),
-        "slow": ("V_slow", 4.00),
-    }
-    for vname, (key, base) in v_base.items():
-        for fac in [0.50, 0.75, 1.00, 1.25, 1.50]:
-            tag = f"{fac:.2f}".replace(".", "p")
-            label = f"V_{vname}_{tag}x"
-            specs.append((
-                label,
-                key,
-                fac,
-                dict(
-                    **{key: base * fac},
-                    config=f"E9_{label}",
-                    sensitivity_family="multiscale_V",
-                    sensitivity_target=vname,
-                    sensitivity_factor=fac,
-                    sensitivity_parameter=key,
-                ),
-            ))
     return specs

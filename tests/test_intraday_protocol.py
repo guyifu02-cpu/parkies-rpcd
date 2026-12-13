@@ -14,7 +14,7 @@ from parkies.framework.policies import rule_policy
 from parkies.framework.setup import make_env, make_cfg
 from parkies.metrics.trajectory_export import summarize_trajectory, trajectory_rows
 from parkies.model.config.protocol import queue_coefficients
-from parkies.model.coordination.v2g import Market
+from parkies.model.coordination.v2g import future_opportunity
 from parkies.model.resources.hvac import free_temperature
 
 
@@ -29,38 +29,14 @@ def _a3(minutes, group):
 
 
 @pytest.mark.parametrize("minutes", [15, 60])
-def test_dwell_keeps_energy_and_departures(minutes):
-    variants = _a3(minutes, "A3-6")
-    nominal = variants[1]
-    hours = []
-    for env in variants:
-        assert not np.any(env.ev_drive_by_type[env.ev_avail])
-        assert env.ev_avail[0, 0] and env.ev_avail[0, -1]
-        np.testing.assert_allclose(env.ev_drive_by_type.sum(axis=1), [1800, 900, 1140, 512])
-        ends = env.ev_avail & ~np.roll(env.ev_avail, -1, axis=1)
-        np.testing.assert_array_equal(ends.sum(axis=1), [2, 1, 2, 1])
-        assert env.ev.soc_init == nominal.ev.soc_init
-        hours.append(env.ev_avail.sum(axis=1) * env.cfg.dt)
-    np.testing.assert_array_equal(hours[1], [19, 2, 11, 14])
-    diff = np.diff(hours, axis=0)
-    assert (diff <= 0).all() and (diff.sum(axis=1) < 0).all()
-    if minutes == 15:
-        assert (diff < 0).all()
-
-
-@pytest.mark.parametrize("minutes", [15, 60])
-def test_heterogeneity_only_changes_intended_inputs(minutes):
-    h0, h1, h2, h3, h4 = _a3(minutes, "A3-1")
-    assert len(set(h0.ev.soc_init)) == 1 and len(set(h1.ev.soc_init)) == 4
-    assert sum(h0.ev.soc_init) == pytest.approx(sum(h1.ev.soc_init))
-    for env in (h0, h1, h3):
-        np.testing.assert_array_equal(env.ev_avail, h0.ev_avail)
-        assert np.all(env.ev_avail == env.ev_avail[0])
-    for a, b in ((h0, h2), (h3, h4)):
-        assert a.cfg.ev_types == b.cfg.ev_types
-        assert not np.array_equal(a.ev_avail, b.ev_avail)
-        np.testing.assert_allclose(a.ev_drive_by_type.sum(axis=1), b.ev_drive_by_type.sum(axis=1))
-    np.testing.assert_array_equal(h2.ev_avail, h4.ev_avail)
+def test_paper_fleet_axes(minutes):
+    mix = _a3(minutes, "A3-2")
+    penetration = _a3(minutes, "A3-3")
+    assert len(mix) == 5
+    assert all(sum(v[1] for v in e.cfg.ev_types) == 200 for e in mix)
+    assert [sum(v[1] for v in e.cfg.ev_types) for e in penetration] == [100, 150, 200, 250]
+    for e in mix + penetration:
+        assert not np.any(e.ev_drive_by_type[e.ev_avail])
 
 
 def test_a3_dry_run_has_separate_design_and_actual_inputs(tmp_path):
@@ -72,7 +48,7 @@ def test_a3_dry_run_has_separate_design_and_actual_inputs(tmp_path):
     for path in paths:
         with path.open(encoding="utf-8-sig") as f:
             rows = list(csv.DictReader(f))
-        assert len(rows) == 34 * 4
+        assert len(rows) == 9 * 4
         assert all(float(r["dt"]) == (.25 if "intraday_15min" in path.parts else 1) for r in rows)
 
 
@@ -125,12 +101,12 @@ def test_four_hour_window_ignores_later_exogenous_samples():
     _, r1, _, info1 = a.step(action)
     _, r2, _, info2 = b.step(action)
     assert r1 == r2
-    for name in ("ev_ch", "ev_dis", "grid_buy", "mu_grid", "EV_V2GFutureOpp"):
+    for name in ("ev_ch", "ev_dis", "grid_buy", "mu_grid"):
         assert info1[name] == info2[name]
     def recovery(env):
-        return Market(env.cfg, 0, env.data["price"], env.mu_grid_profile, .5, .5, 0., 1.).recovery_price
+        return future_opportunity(env.cfg, 0, env.data["price"], env.mu_grid_profile)
     assert recovery(a) == recovery(b)
-    b.data["price"][1:16] += 1
+    b.data["price"][2] += 1
     assert recovery(a) != recovery(b)
 
 
@@ -169,3 +145,15 @@ def test_intraday_rollout_energy_cost_carbon_and_events():
         r["comfort_violation"] = 0.
     m = summarize_trajectory(traj, env.cfg)
     assert m["comfort_violation_hours"] == 1 and m["comfort_violation"] == 2
+
+
+def test_v2g_cycle_cost_includes_losses_wear_and_limited_forecast():
+    from parkies.model.coordination.v2g import cycle_margin
+    cfg = _env(15).cfg
+    prices = np.full(96, .7)
+    prices[16] = 0.
+    assert cycle_margin(cfg, 0, prices) < 0
+    prices[15] = .38
+    expected = .7 - cfg.ev_deg_cost_dis - (.38 + cfg.ev_deg_cost_ch) / (cfg.ev_eta_ch * cfg.ev_eta_dis)
+    assert cycle_margin(cfg, 0, prices) == pytest.approx(expected)
+    assert expected > 0 and cycle_margin(cfg, 95, prices) < 0

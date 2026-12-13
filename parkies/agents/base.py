@@ -56,8 +56,8 @@ class AgentBase:
         for key in self.network_names:
             getattr(self, key).load_state_dict(state[key])
 
-    def _sample(self, *, targets=False, distill=False):
-        arrays, meta = self.buf.training_batch(self.cfg.batch_size, targets=targets, distill=distill)
+    def _sample(self, *, targets=False):
+        arrays, meta = self.buf.training_batch(self.cfg.batch_size, targets=targets)
         batch = Batch(*(torch.as_tensor(x, dtype=torch.float32, device=self.device) for x in arrays))
         return batch, meta
 
@@ -189,10 +189,10 @@ class AgentBase:
 class DeterministicAgent(AgentBase):
     """DDPG 和 TD3 的确定性策略及外加探索噪声。"""
 
-    def __init__(self, state_dim, action_dim, cfg):
+    def __init__(self, state_dim, action_dim, cfg, actor_type=Actor):
         super().__init__(action_dim, cfg)
-        self.actor = Actor(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.actor_target = Actor(state_dim, action_dim, cfg.hidden).to(self.device)
+        self.actor = actor_type(state_dim, action_dim, cfg.hidden).to(self.device)
+        self.actor_target = actor_type(state_dim, action_dim, cfg.hidden).to(self.device)
         self.actor_target.load_state_dict(self.actor.state_dict())
         self.opt_a = torch.optim.Adam(self.actor.parameters(), lr=cfg.actor_lr)
         self.noise_std = cfg.noise_std_init

@@ -59,6 +59,21 @@ class RecoveryWindow:
         return float(max(0.0, recover))
 
 
+def connected_slots(available) -> int:
+    """当前连续接入时段数，含本步。首次断开后的再接入不能用于本次离站。"""
+    for k, plugged in enumerate(available):
+        if not plugged:
+            return k
+    return len(available)
+
+
+def required_charge_kw(available, p_ch, eta_ch, dt, deficit):
+    """缺口以 kWh 计，输出车端额定功率限制下的电网侧 kW。"""
+    if not available or deficit <= 1e-9:
+        return 0.0
+    return min(p_ch, deficit / (eta_ch * dt))
+
+
 @dataclass
 class EVControlState:
     idx: int
@@ -90,18 +105,27 @@ class EVControlState:
     reserve: float
     target: float
     deadline_deficit: float
-    service_deficit: float
+    connected_slots: int
+    urgent_kw: float
     v2g_margin: float
     v2g_safe_floor: float = 0.0
     v2g_recover_margin: float = 0.0
     urgent_deficit: float = 0.0
-    flexible_soc: float = 0.0
+
+    @property
+    def service_deficit(self):
+        return self.need
+
+    @property
+    def flexible_soc(self):
+        return self.v2g_margin
 
     def required_kw(self, eta_ch, dt, deficit):
-        """将能量缺口换成不超过车型额定功率的本步充电需求。"""
-        if not self.available or deficit <= 1e-9:
-            return 0.0
-        return min(self.p_ch, deficit / (eta_ch * dt))
+        return required_charge_kw(self.available, self.p_ch, eta_ch, dt, deficit)
+
+    def departure_margin(self, margin_kwh):
+        """安全层只看本次离站。target 已计入尚未发生的出行耗电。"""
+        return self.soc + self.current_window_recover - self.target - margin_kwh
 
 
 def compute_state(
@@ -118,22 +142,16 @@ def compute_state(
     future = profile.available[1:]
     remaining_now = float(np.sum(profile.available))
     remaining_future = float(np.sum(future))
-    # 当前连续停靠窗口不能跨越离站时段。
-    current_window_future = 0.0
-    if available:
-        for plugged in future:
-            if not plugged:
-                break
-            current_window_future += 1.0
+    slots = connected_slots(profile.available)
+    current_window_future = max(0, slots - 1)
     start = int(profile.after_step)
     future_drive = max(0.0, float(np.sum(profile.drive[start:])))
-    window_end = 1 + int(current_window_future)
-    window_drive = float(np.sum(profile.drive[start:window_end])) if available else 0.0
+    window_drive = float(np.sum(profile.drive[start:slots])) if available else 0.0
     future_recover = window.recoverable(p_ch, future, remaining_future, cfg)
     # 余量特征、紧迫阈值与奖励统一用小时。recoverable 的输入仍为离散步数。
     remaining_now *= window.dt
     remaining_future *= window.dt
-    current_window_recover = float(p_ch * window.eta_ch * max(current_window_future, 0.0) * window.dt)
+    current_window_recover = float(p_ch * window.eta_ch * current_window_future * window.dt)
     deadline_recover = (
         current_window_recover if (available and bool(cfg.ev_deadline_current_window)) else future_recover
     )
@@ -151,39 +169,21 @@ def compute_state(
     laxity = float(deadline_recover - need)
     laxity_norm = float(laxity / max(cap, 1.0))
     deadline_deficit = max(0.0, need - deadline_recover)
-    service_deficit = need
     recoverability_pressure = float(deadline_deficit / max(cap, 1.0))
 
-    # Deadline-aware V2G floor.  EV may discharge only energy above the floor.
-    # The floor is the max of hard physical safety, relaxed reference SOC, and
-    # what is needed to remain recoverable before departure.
-    ref_relax = max(float(cfg.ev_v2g_ref_relax), float(cfg.ev_v2g_ref_relax_min)) * cap
-    legacy_floor = max(reserve, soc_ref - ref_relax)
-    rec_margin = window.recover_margin * cap
-    recover_floor = max(soc_min + hard_margin, service_target - deadline_recover + rec_margin)
-    # E1-refactor: deadline/recoverability V2G floors are part of the
-    # proposed long-term service projector.  Raw DRL baselines should keep
-    # only physical SOC safety, otherwise EV deadline feasibility is solved
-    # for them before the policy acts.  The deadline diagnostics above are
-    # still computed for evaluation/queues.
-    _ev_guard = bool(cfg.ev_deadline_recoverability_guard)
-    if _ev_guard and bool(cfg.ev_v2g_deadline_aware):
-        v2g_floor = max(legacy_floor, recover_floor)
-    elif _ev_guard:
-        v2g_floor = legacy_floor
-    else:
-        v2g_floor = soc_min + hard_margin
-    v2g_margin = max(0.0, soc - v2g_floor)
-
-    # Urgent deficit is used by the allocation layer.  It is intentionally
-    # Stricter than service_deficit but much softer than the always-on
-    # margin.  Outside the critical window, only true unrecoverable deadline
-    # deficit is mandatory.  Inside the late window, part of service deficit
-    # becomes mandatory after a small slack.
-    urgent_deficit = deadline_deficit if _ev_guard else 0.0
-    if _ev_guard and remaining_future <= float(cfg.ev_critical_window):
-        late_def = max(0.0, service_deficit - float(cfg.ev_late_service_slack) * cap)
-        urgent_deficit = max(urgent_deficit, late_def)
+    # 原始基线仅保护物理下限。服务保护打开后再考虑备用、参考及离站可恢复下限。
+    physical_floor = soc_min + hard_margin
+    recover_floor = max(physical_floor, service_target - deadline_recover + window.recover_margin * cap)
+    v2g_floor = physical_floor
+    urgent_deficit = 0.0
+    if cfg.ev_deadline_recoverability_guard:
+        ref_relax = max(float(cfg.ev_v2g_ref_relax), float(cfg.ev_v2g_ref_relax_min)) * cap
+        v2g_floor = max(reserve, soc_ref - ref_relax)
+        if cfg.ev_v2g_deadline_aware:
+            v2g_floor = max(v2g_floor, recover_floor)
+        urgent_deficit = deadline_deficit
+        if remaining_future <= float(cfg.ev_critical_window):
+            urgent_deficit = max(urgent_deficit, need - float(cfg.ev_late_service_slack) * cap)
 
     return EVControlState(
         idx=v.idx,
@@ -210,12 +210,12 @@ def compute_state(
         reserve=reserve,
         target=service_target,
         deadline_deficit=deadline_deficit,
-        service_deficit=service_deficit,
-        v2g_margin=v2g_margin,
+        connected_slots=slots,
+        urgent_kw=required_charge_kw(available, p_ch, window.eta_ch, window.dt, urgent_deficit),
+        v2g_margin=max(0.0, soc - v2g_floor),
         v2g_safe_floor=v2g_floor,
         v2g_recover_margin=max(0.0, soc - recover_floor),
         urgent_deficit=urgent_deficit,
-        flexible_soc=v2g_margin,
     )
 
 
@@ -237,7 +237,6 @@ def project_ratio(
         if st.deadline_deficit > 1e-6:
             required = st.deadline_deficit / max(eta_ch * dt * st.p_ch, 1e-6)
             a = max(a, _clip(required, 0.0, 1.0))
-            a = max(a, 0.0)
         if st.soc <= max(st.reserve, st.soc_ref - 0.03 * st.cap):
             a = max(a, 0.0)
     else:

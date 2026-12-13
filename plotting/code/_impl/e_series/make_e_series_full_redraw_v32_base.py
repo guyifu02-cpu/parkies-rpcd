@@ -157,9 +157,7 @@ def safe_col(df, candidates, default=0.0):
 # ---- Load tables ----
 e1 = read_csv_from_zip('E01_E1_main_compare/tables/E1_by_seed.csv')
 e2_raw = read_many_csv_from_zip('E02_E2_training_curves/raw/train_episode_logs/')
-e2_constraint = read_csv_from_zip('E02_E2_training_curves/tables/E2_constraint_cost_log.csv')
-keep_cols = [c for c in ['method','seed','episode','CumulativeConstraintCost_Total','ConstraintCost_Total'] if c in e2_constraint.columns]
-e2_orig = e2_raw.merge(e2_constraint[keep_cols], on=['method','seed','episode'], how='left')
+e2_orig = e2_raw
 e3 = read_csv_from_zip('E03_E3_generalization/tables/E3_by_seed.csv')
 e4 = read_csv_from_zip('E04_E4_robustness/tables/E4_by_seed.csv')
 e5 = read_csv_from_zip('E05_E5_pressure_boundary/tables/E5_by_seed.csv')
@@ -336,4 +334,3 @@ def make_fig09():
                 ax.text(j, i, f'{mat[i,j]:+.0f}', ha='center', va='center', fontsize=8.0, color='#303030')
     cbar = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.02); cbar.set_label('Δ PaperScore vs. 1.0× baseline')
     save_all(fig, 'fig09_lyapunov_parameter_sensitivity_heatmap_redrawn', 'E9 heatmap')
-

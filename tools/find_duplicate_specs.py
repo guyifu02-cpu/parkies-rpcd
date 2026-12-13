@@ -52,14 +52,14 @@ def _catalog():
     import specs
 
     groups = {
-        "E3 generalization (论文图4-6)": specs.generalization_scenario_specs(False),
+        "E3 generalization (论文图4-6)": specs.generalization_scenario_specs(),
         "E4 robustness (论文图4-7)": specs.robustness_extended_specs(),
         "E5 pressure (论文图4-8)": specs.constraint_pressure_specs(),
         "E6 resource ablation (论文图4-10)": specs.resource_ablation_specs(),
         "E6b mechanism ablation (论文图4-9)": specs.safe_mechanism_ablation_specs(),
-        "A5 signal ablation (论文图4-11/12)": specs.r_signal_definition_specs(),
+        "A5 signal ablation (论文图4-11/12)": specs.signal_ablation_specs(),
         "A1 hvac variants": specs.hvac_variants(),
-        "A3 ev fleet (full)": specs.selected_ev_specs(mode="full"),
+        "A3 ev fleet": specs.ev_fleet_specs(),
     }
 
     return groups

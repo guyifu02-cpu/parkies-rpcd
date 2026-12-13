@@ -14,7 +14,7 @@ from typing import Dict, List
 #: 族名 -> 字段清单（顺序即手册中的呈现顺序）
 FAMILIES: Dict[str, List[str]] = {
     '场景修饰与消融': [
-        'exp_source_noise',
+        'omit_signal', 'exp_source_noise',
         'exp_base_noise',
         'exp_carbon_up',
         'exp_carbon_noise',
@@ -35,7 +35,6 @@ FAMILIES: Dict[str, List[str]] = {
         'ev_mobility_profile', 'ev_mileage_sigma',
         'hvac_pref_sigma',
         'behavior_seed',
-        'baseline_keep_long_term_projector',
     ],
     '场景与时序': [
         'aggregate_resource_action', 'base_load_scale', 'dt', 'horizon',
@@ -76,8 +75,8 @@ FAMILIES: Dict[str, List[str]] = {
         'ev_deadline_cost_w', 'ev_deadline_current_window', 'ev_deadline_queue_decay', 'ev_deadline_queue_eps',
         'ev_deadline_queue_gain', 'ev_deadline_recoverability_guard', 'ev_deg_cost_ch', 'ev_deg_cost_dis',
         'ev_deg_cost_w', 'ev_dissat_w', 'ev_early_return_prob', 'ev_enabled',
-        'ev_eta_ch', 'ev_eta_dis', 'ev_flex_clean_value_enabled', 'ev_flex_recoverability_w_clean',
-        'ev_flex_service_pressure_w_clean', 'ev_flex_service_q_w_clean', 'ev_grid_headroom_recover', 'ev_hard_soc_margin',
+        'ev_eta_ch', 'ev_eta_dis',
+        'ev_grid_headroom_recover', 'ev_hard_soc_margin',
         'ev_late_service_slack', 'ev_must_charge_in_renewable_signal', 'ev_must_charge_priority', 'ev_no_trip_prob',
         'ev_opp_cost_w', 'ev_pen_critical', 'ev_pen_critical_thr', 'ev_pen_high',
         'ev_pen_low', 'ev_pen_low_thr', 'ev_pen_mid', 'ev_pen_mid_thr',
@@ -85,13 +84,12 @@ FAMILIES: Dict[str, List[str]] = {
         'ev_recover_headroom_util', 'ev_recover_include_hvac_headroom', 'ev_reserve_margin', 'ev_service_cost_w',
         'ev_service_flex_split', 'ev_soc_sigma', 'ev_soft_deadline_sharpness', 'ev_soft_deadline_thr',
         'ev_soft_pressure_warn_frac', 'ev_soft_pressure_warn_steps', 'ev_stochastic', 'ev_types',
-        'ev_urgent_charge_cap', 'ev_v2g_budget_floor_frac', 'ev_v2g_deadline_aware',
-        'ev_v2g_global_q_hard', 'ev_v2g_global_q_soft', 'ev_v2g_lookahead_window', 'ev_v2g_opp_carbon_w',
-        'ev_v2g_opp_flex_w', 'ev_v2g_opp_pressure_penalty_w', 'ev_v2g_opp_price_w', 'ev_v2g_opp_q_penalty_w',
-        'ev_v2g_opp_scarcity_w', 'ev_v2g_opp_threshold', 'ev_v2g_opportunity_floor_enabled',
-        'ev_v2g_pressure_hard', 'ev_v2g_pressure_soft', 'ev_v2g_recovery_debt_cap_frac', 'ev_v2g_recovery_debt_decay',
-        'ev_v2g_recovery_debt_enabled', 'ev_v2g_ref_relax', 'ev_v2g_ref_relax_min', 'ev_v2g_soft_scale_power',
-        'ev_v2g_trade_reserve_enabled', 'ev_v2g_trade_reserve_frac', 'nonurgent_charge_budget_enabled',
+        'ev_urgent_charge_cap', 'ev_v2g_deadline_aware',
+        'ev_v2g_global_q_hard', 'ev_v2g_lookahead_window',
+
+        'ev_v2g_pressure_hard',
+        'ev_v2g_ref_relax', 'ev_v2g_ref_relax_min',
+        'nonurgent_charge_budget_enabled',
     ],
     '碳交易与碳因子': [
         'carbon_L1', 'carbon_L2', 'carbon_cost_scale', 'carbon_daily_quota',
@@ -127,10 +125,9 @@ FAMILIES: Dict[str, List[str]] = {
         'unified_coord_strength', 'unified_ges_coord_enabled',
     ],
     '边际价值权重': [
-        'mv_action_bias', 'mv_balance_tolerance_kw', 'mv_bes_carbon_w', 'mv_bes_q_w',
-        'mv_depletion_w', 'mv_energy_balance_gain', 'mv_ev_carbon_w', 'mv_ev_deg_dis_w',
-        'mv_ev_pressure_dis_w', 'mv_ev_q_ch_w', 'mv_ev_q_dis_w', 'mv_ev_recovery_debt_w',
-        'mv_ev_soft_pressure_w', 'mv_ev_trade_reserve_w', 'mv_ev_v2g_opp_w', 'mv_ev_v2g_potential_w',
+        'mv_action_bias', 'mv_bes_carbon_w', 'mv_bes_q_w',
+        'mv_depletion_w', 'mv_energy_balance_gain',
+
         'mv_highcarbon_w', 'mv_hvac_q_w', 'mv_low_positive_threshold', 'mv_lowcarbon_w',
         'mv_price_w', 'mv_qc_w', 'mv_renewable_w', 'mv_sat_w',
     ],
@@ -152,13 +149,6 @@ FAMILIES: Dict[str, List[str]] = {
     'RPCD 信号': [
         'rpcd_carbon_queue_daily_margin', 'rpcd_carbon_queue_warm_start', 'rpcd_net_renewable_enabled',
     ],
-    'V2G 机会与利润': [
-        'conservative_profit_v2g_enabled', 'param_clean_profit_v2g_enabled', 'v2g_carbon_threshold', 'v2g_grid_pressure_threshold',
-        'v2g_independent_candidate_enabled', 'v2g_peak_value_max', 'v2g_price_threshold', 'v2g_profit_budget_cap_frac',
-        'v2g_profit_budget_enabled', 'v2g_profit_budget_frac', 'v2g_profit_candidate_margin', 'v2g_profit_future_quantile',
-        'v2g_profit_lookahead_window', 'v2g_profit_margin', 'v2g_profit_score_scale', 'v2g_queue_risk_cost_w',
-        'v2g_requires_high_value_window', 'v2g_service_risk_cost_w',
-    ],
     '安全层': [
         'long_term_service_projector', 'ly_safety_layer', 'safe_mode',
     ],
@@ -173,12 +163,12 @@ FAMILIES: Dict[str, List[str]] = {
         'include_subsidy_action', 'subsidy_max',
     ],
     '基线行为开关': [
-        'baseline_basic_state', 'baseline_bes_mid_soc_w', 'baseline_direct_physical_hvac_action', 'baseline_disable_bes_terminal_penalty',
+        'baseline_basic_state', 'baseline_direct_physical_hvac_action',
         'baseline_disable_comfort_projection', 'baseline_disable_ev_asym_pen', 'baseline_disable_ev_safety_reward', 'baseline_disable_ev_terminal_penalty',
-        'baseline_disable_hvac_interior_guard', 'baseline_disable_reward_shaping', 'baseline_drop_queue_state', 'baseline_drop_rpcd_state',
-        'baseline_ev_action_tracking_w', 'baseline_ev_high_value_charge_penalty_w', 'baseline_ev_low_value_charge_credit_w', 'baseline_ev_user_service_linear_w',
-        'baseline_ev_user_service_power_w', 'baseline_ev_user_service_w', 'baseline_ev_v2g_action_tracking_w', 'baseline_ev_v2g_min_value',
-        'baseline_ev_v2g_service_w', 'baseline_ev_v2g_surplus_margin_frac', 'baseline_hvac_neutral_start', 'baseline_instant_carbon_w',
+        'baseline_disable_reward_shaping',
+        'baseline_ev_action_tracking_w', 'baseline_ev_user_service_linear_w',
+        'baseline_ev_user_service_power_w', 'baseline_ev_user_service_w', 'baseline_ev_v2g_action_tracking_w',
+        'baseline_ev_v2g_service_w', 'baseline_ev_v2g_surplus_margin_frac', 'baseline_instant_carbon_w',
         'baseline_instant_comfort_w', 'baseline_reward_mode', 'baseline_strict_physical_only',
     ],
     '实验协议': [
@@ -207,7 +197,6 @@ FAMILY_UNITS: Dict[str, str] = {
     'GSAOM 安全动作修正': 'kW / kWh',
     'Lyapunov 队列': '无量纲',
     'RPCD 信号': '无量纲',
-    'V2G 机会与利润': '元 / 无量纲',
     '安全层': '布尔 / 无量纲',
     '奖励权重': '无量纲',
     '前瞻项': '无量纲',
@@ -298,4 +287,3 @@ def unit_of(field: str) -> str:
 def is_derived(field: str) -> bool:
     '该字段是否由运行时派生（不应出现在实验 overrides 里）。'
     return field in DERIVED
-

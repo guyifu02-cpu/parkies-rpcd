@@ -19,6 +19,24 @@ class Actor(nn.Module):
         return self.net(x)
 
 
+class BudgetActor(Actor):
+    """两个有符号净动作和可选的两类 EV 预算，末端转换为标准设备接口。"""
+
+    def __init__(self, sd, ad, h):
+        if ad not in (4, 6):
+            raise ValueError("Aggregate budgets require 4 or 6 physical channels")
+        super().__init__(sd, ad - 2, h)
+
+    @staticmethod
+    def decode(latent):
+        net = latent[..., :2]
+        pairs = torch.stack((net.clamp_min(0.), (-net).clamp_min(0.)), dim=-1).flatten(-2)
+        return torch.cat((pairs, (latent[..., 2:] + 1.) * .5), dim=-1)
+
+    def forward(self, x):
+        return self.decode(self.net(x))
+
+
 class Critic(nn.Module):
     def __init__(self, sd, ad, h):
         super().__init__()

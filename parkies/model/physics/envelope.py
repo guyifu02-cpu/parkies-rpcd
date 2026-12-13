@@ -22,8 +22,6 @@ class GESEnvelope:
     hvac_dis_max_by_building: np.ndarray
     hvac_ch_max_by_cluster: np.ndarray
     hvac_dis_max_by_cluster: np.ndarray
-    hvac_baseline_power: np.ndarray
-    hvac_esoc_by_building: np.ndarray
     hvac_esoc_by_cluster: np.ndarray
     hvac_esoc_target_by_cluster: np.ndarray
 
@@ -36,26 +34,6 @@ class GESEnvelope:
     ev_must_ch_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
     ev_flex_ch_max_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
     ev_dis_max_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_need_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_future_recover_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_deadline_recover_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_laxity_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_laxity_norm_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_recoverability_pressure_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_soft_pressure_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_service_deficit_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_deadline_deficit_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_v2g_margin_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_v2g_potential_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_carbon_value_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_mu_bank_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_soc_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-    ev_capacity_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
-
-    # Aggregates.  ``total_ch_max`` is the flexible storage absorption envelope;
-    # EV must-charge is reported separately because it is protected service load.
-    total_ch_max: float = 0.0
-    total_dis_max: float = 0.0
     ev_must_ch_total: float = 0.0
     ev_flex_ch_max: float = 0.0
     ev_dis_max: float = 0.0
@@ -67,7 +45,6 @@ class GESEnvelope:
     ev_laxity_mean: float = 0.0
     ev_carbon_value_mean: float = 0.0
     ev_flexibility_mean: float = 0.0
-    diagnostics: dict = field(default_factory=dict)
 
 
 class GeneralizedStorageEnvelope:
@@ -78,74 +55,41 @@ class GeneralizedStorageEnvelope:
         return _hvac.cluster_reduce(env, values, "sum")
 
     def _compute_ev_envelope(self, env: Any, t: int, mu: float, signal: Any = None, *, states=None) -> dict[str, np.ndarray | float]:
-        """计算 EV 侧包络：按类型统计可用容量、必须充电量、V2G 上限与截止压力。
-
-        """
+        """只导出分车型可调功率与调度使用的车队汇总量。"""
         cfg = env.cfg
         if not _ev._ev_enabled(env):
-            z = np.zeros(0, dtype=float)
-            return dict(
-                ev_must_ch_by_type=z, ev_flex_ch_max_by_type=z, ev_dis_max_by_type=z,
-                ev_need_by_type=z, ev_future_recover_by_type=z, ev_deadline_recover_by_type=z,
-                ev_laxity_by_type=z, ev_laxity_norm_by_type=z, ev_recoverability_pressure_by_type=z,
-                ev_soft_pressure_by_type=z, ev_service_deficit_by_type=z, ev_deadline_deficit_by_type=z,
-                ev_v2g_margin_by_type=z, ev_v2g_potential_by_type=z,
-                ev_carbon_value_by_type=z, ev_mu_bank_by_type=z,
-                ev_soc_by_type=z, ev_capacity_by_type=z,
-                ev_must_ch_total=0.0, ev_flex_ch_max=0.0, ev_dis_max=0.0,
-                ev_deadline_pressure_mean=0.0, ev_recoverability_pressure_mean=0.0,
-                ev_soft_pressure_mean=0.0, ev_soft_pressure_max=0.0,
-                ev_laxity_min=0.0, ev_laxity_mean=0.0,
-                ev_carbon_value_mean=0.0, ev_flexibility_mean=0.0,
-            )
-
+            return {}
         states = states if states is not None else env.ev_ctrl.all_states(env, t)
         n = len(states)
         must = np.zeros(n, dtype=float)
         flex_ch = np.zeros(n, dtype=float)
         dis = np.zeros(n, dtype=float)
-        need = np.zeros(n, dtype=float)
-        future_recover = np.zeros(n, dtype=float)
-        deadline_recover = np.zeros(n, dtype=float)
         laxity = np.zeros(n, dtype=float)
-        laxity_norm = np.zeros(n, dtype=float)
         recover_pressure = np.zeros(n, dtype=float)
         soft_pressure = np.zeros(n, dtype=float)
-        service = np.zeros(n, dtype=float)
         deadline = np.zeros(n, dtype=float)
-        margin = np.zeros(n, dtype=float)
         potential = np.zeros(n, dtype=float)
         cvalue = np.zeros(n, dtype=float)
-        bank = np.zeros(n, dtype=float)
-        soc = np.zeros(n, dtype=float)
         cap = np.ones(n, dtype=float)
         drive = env.ev_drive_by_type[:, t]
         ren_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
 
         for i, st in enumerate(states):
             cap[i] = max(float(st.cap), 1.0)
-            soc[i] = float(st.soc)
             bank_i = float(env.ev_mu_bank[i])
-            bank[i] = bank_i
             cvalue[i] = max(0.0, float(mu) - bank_i)
-            need[i] = max(0.0, float(st.need))
-            future_recover[i] = max(0.0, float(st.future_recover))
-            deadline_recover[i] = max(0.0, float(st.deadline_recover))
             laxity[i] = float(st.laxity)
-            laxity_norm[i] = float(st.laxity_norm)
             recover_pressure[i] = max(0.0, float(st.recoverability_pressure))
             # Anticipatory deadline pressure.  Units are kWh: warn band is the
             # larger of a capacity fraction and several future charge slots.
             warn_e = max(float(cfg.ev_soft_pressure_warn_frac) * cap[i],
                          float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch))
             soft_pressure[i] = float(np.clip((warn_e - laxity[i]) / max(warn_e, 1e-6), 0.0, 1.0))
-            service[i] = max(0.0, float(st.service_deficit))
             deadline[i] = max(0.0, float(st.deadline_deficit))
-            margin[i] = max(0.0, float(st.v2g_margin))
             if not st.available:
                 continue
             ch_limit, dis_limit = env.ev.power_limits(i, st.soc, drive[i], cfg.dt)
-            must[i] = min(st.required_kw(env.ev.eta_ch, cfg.dt, st.urgent_deficit), ch_limit)
+            must[i] = min(st.urgent_kw, ch_limit)
             flex_ch[i] = ch_limit - must[i]
             dis[i] = min(dis_limit, st.v2g_margin * env.ev.eta_dis / cfg.dt)
             if hasattr(env.ev_ctrl, "bidirectional_potential_state"):
@@ -156,26 +100,20 @@ class GeneralizedStorageEnvelope:
         deadline_norm = deadline / np.maximum(cap, 1.0)
         dis_mask = dis > 1e-9
         active_mask = np.asarray([bool(st.available) for st in states], dtype=bool) if n else np.zeros(0, dtype=bool)
-        lax_src = laxity[active_mask] if np.any(active_mask) else laxity
+        if np.any(active_mask):
+            laxity = laxity[active_mask]
+            soft_pressure = soft_pressure[active_mask]
         return dict(
             ev_must_ch_by_type=must, ev_flex_ch_max_by_type=flex_ch, ev_dis_max_by_type=dis,
-            ev_need_by_type=need, ev_future_recover_by_type=future_recover,
-            ev_deadline_recover_by_type=deadline_recover, ev_laxity_by_type=laxity,
-            ev_laxity_norm_by_type=laxity_norm, ev_recoverability_pressure_by_type=recover_pressure,
-            ev_soft_pressure_by_type=soft_pressure,
-            ev_service_deficit_by_type=service, ev_deadline_deficit_by_type=deadline,
-            ev_v2g_margin_by_type=margin, ev_v2g_potential_by_type=potential,
-            ev_carbon_value_by_type=cvalue, ev_mu_bank_by_type=bank,
-            ev_soc_by_type=soc, ev_capacity_by_type=cap,
             ev_must_ch_total=float(np.sum(must)),
             ev_flex_ch_max=float(np.sum(flex_ch)),
             ev_dis_max=float(np.sum(dis)),
             ev_deadline_pressure_mean=float(np.mean(deadline_norm)) if n else 0.0,
             ev_recoverability_pressure_mean=float(np.mean(recover_pressure)) if n else 0.0,
-            ev_soft_pressure_mean=float(np.mean(soft_pressure[active_mask])) if np.any(active_mask) else (float(np.mean(soft_pressure)) if n else 0.0),
-            ev_soft_pressure_max=float(np.max(soft_pressure[active_mask])) if np.any(active_mask) else (float(np.max(soft_pressure)) if n else 0.0),
-            ev_laxity_min=float(np.min(lax_src)) if len(lax_src) else 0.0,
-            ev_laxity_mean=float(np.mean(lax_src)) if len(lax_src) else 0.0,
+            ev_soft_pressure_mean=float(np.mean(soft_pressure)) if n else 0.0,
+            ev_soft_pressure_max=float(np.max(soft_pressure)) if n else 0.0,
+            ev_laxity_min=float(np.min(laxity)) if len(laxity) else 0.0,
+            ev_laxity_mean=float(np.mean(laxity)) if len(laxity) else 0.0,
             ev_carbon_value_mean=float(np.mean(cvalue[dis_mask])) if np.any(dis_mask) else 0.0,
             ev_flexibility_mean=float(np.mean(potential[dis_mask])) if np.any(dis_mask) else (float(np.mean(potential)) if n else 0.0),
         )
@@ -201,14 +139,12 @@ class GeneralizedStorageEnvelope:
         if hvac_enabled:
             try:
                 tmin, tmax = env.ges.comfort_bounds(env, t)
-                p_base = env.ges.comfort_neutral_baseline_power(env, t, tmin, tmax)
                 esoc_b = env.ges.hvac_esoc(env.temp, tmin, tmax)
                 esoc_c = env.ges.cluster_mean(env, esoc_b)
                 target_c = env.ges.hvac_esoc_targets(env, t, signal)
                 hr_lo, hr_hi = _hvac.ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
                 p_lo = hr_lo * pmax
                 p_hi = hr_hi * pmax
-                p_base = np.clip(np.asarray(p_base, dtype=float), p_lo, p_hi)
                 hp_clip = np.clip(hp, p_lo, p_hi)
                 ch = np.maximum(p_hi - hp_clip, 0.0)
                 dis = np.maximum(hp_clip - p_lo, 0.0)
@@ -227,8 +163,6 @@ class GeneralizedStorageEnvelope:
                         if esoc_c[ci] <= target_c[ci] + deadband:
                             dis[mask] = 0.0
             except Exception:
-                p_base = np.zeros(n_b, dtype=float)
-                esoc_b = np.zeros(n_b, dtype=float)
                 n_cl = cfg.n_clusters if getattr(env, "use_clusters", False) else cfg.n_buildings
                 esoc_c = np.zeros(n_cl, dtype=float)
                 target_c = np.zeros(n_cl, dtype=float)
@@ -236,8 +170,6 @@ class GeneralizedStorageEnvelope:
                 dis = np.zeros(n_b, dtype=float)
         else:
             n_cl = cfg.n_clusters if getattr(env, "use_clusters", False) else cfg.n_buildings
-            p_base = np.zeros(n_b, dtype=float)
-            esoc_b = np.zeros(n_b, dtype=float)
             esoc_c = np.zeros(n_cl, dtype=float)
             target_c = np.zeros(n_cl, dtype=float)
             ch = np.zeros(n_b, dtype=float)
@@ -273,75 +205,19 @@ class GeneralizedStorageEnvelope:
         ch_c = self._cluster_sum(env, ch)
         dis_c = self._cluster_sum(env, dis)
         ev = self._compute_ev_envelope(env, t, mu, signal=signal, states=ev_states)
-        hvac_ch_total = float(np.sum(ch))
-        hvac_dis_total = float(np.sum(dis))
-        bes_ch_pos = float(max(bes_ch, 0.0))
-        bes_dis_pos = float(max(bes_dis, 0.0))
-        ev_flex_ch_total = float(ev["ev_flex_ch_max"])
-        ev_dis_total = float(ev["ev_dis_max"])
-
-        diagnostics = {
-            "hvac_ch_max": hvac_ch_total,
-            "hvac_dis_max": hvac_dis_total,
-            "bes_ch_max": bes_ch_pos,
-            "bes_dis_max": bes_dis_pos,
-            "bes_carbon_value": float(bes_carbon_value),
-            "ev_must_ch_total": float(ev["ev_must_ch_total"]),
-            "ev_flex_ch_max": ev_flex_ch_total,
-            "ev_dis_max": ev_dis_total,
-            "ev_deadline_pressure_mean": float(ev["ev_deadline_pressure_mean"]),
-            "ev_recoverability_pressure_mean": float(ev["ev_recoverability_pressure_mean"]),
-            "ev_soft_pressure_mean": float(ev.get("ev_soft_pressure_mean", 0.0)),
-            "ev_soft_pressure_max": float(ev.get("ev_soft_pressure_max", 0.0)),
-            "ev_laxity_min": float(ev["ev_laxity_min"]),
-            "ev_laxity_mean": float(ev["ev_laxity_mean"]),
-            "ev_carbon_value_mean": float(ev["ev_carbon_value_mean"]),
-            "ev_flexibility_mean": float(ev["ev_flexibility_mean"]),
-        }
+        bes_ch_pos = max(0., float(bes_ch))
+        bes_dis_pos = max(0., float(bes_dis))
         return GESEnvelope(
             hvac_ch_max_by_building=ch,
             hvac_dis_max_by_building=dis,
             hvac_ch_max_by_cluster=ch_c,
             hvac_dis_max_by_cluster=dis_c,
-            hvac_baseline_power=np.asarray(p_base, dtype=float),
-            hvac_esoc_by_building=np.asarray(esoc_b, dtype=float),
             hvac_esoc_by_cluster=np.asarray(esoc_c, dtype=float),
             hvac_esoc_target_by_cluster=np.asarray(target_c, dtype=float),
             bes_ch_max=bes_ch_pos,
             bes_dis_max=bes_dis_pos,
             bes_carbon_value=float(bes_carbon_value),
-            ev_must_ch_by_type=np.asarray(ev["ev_must_ch_by_type"], dtype=float),
-            ev_flex_ch_max_by_type=np.asarray(ev["ev_flex_ch_max_by_type"], dtype=float),
-            ev_dis_max_by_type=np.asarray(ev["ev_dis_max_by_type"], dtype=float),
-            ev_need_by_type=np.asarray(ev["ev_need_by_type"], dtype=float),
-            ev_future_recover_by_type=np.asarray(ev["ev_future_recover_by_type"], dtype=float),
-            ev_deadline_recover_by_type=np.asarray(ev["ev_deadline_recover_by_type"], dtype=float),
-            ev_laxity_by_type=np.asarray(ev["ev_laxity_by_type"], dtype=float),
-            ev_laxity_norm_by_type=np.asarray(ev["ev_laxity_norm_by_type"], dtype=float),
-            ev_recoverability_pressure_by_type=np.asarray(ev["ev_recoverability_pressure_by_type"], dtype=float),
-            ev_soft_pressure_by_type=np.asarray(ev.get("ev_soft_pressure_by_type", np.zeros_like(ev["ev_recoverability_pressure_by_type"])), dtype=float),
-            ev_service_deficit_by_type=np.asarray(ev["ev_service_deficit_by_type"], dtype=float),
-            ev_deadline_deficit_by_type=np.asarray(ev["ev_deadline_deficit_by_type"], dtype=float),
-            ev_v2g_margin_by_type=np.asarray(ev["ev_v2g_margin_by_type"], dtype=float),
-            ev_v2g_potential_by_type=np.asarray(ev["ev_v2g_potential_by_type"], dtype=float),
-            ev_carbon_value_by_type=np.asarray(ev["ev_carbon_value_by_type"], dtype=float),
-            ev_mu_bank_by_type=np.asarray(ev["ev_mu_bank_by_type"], dtype=float),
-            ev_soc_by_type=np.asarray(ev["ev_soc_by_type"], dtype=float),
-            ev_capacity_by_type=np.asarray(ev["ev_capacity_by_type"], dtype=float),
-            total_ch_max=float(hvac_ch_total + bes_ch_pos + ev_flex_ch_total),
-            total_dis_max=float(hvac_dis_total + bes_dis_pos + ev_dis_total),
-            ev_must_ch_total=float(ev["ev_must_ch_total"]),
-            ev_flex_ch_max=ev_flex_ch_total,
-            ev_dis_max=ev_dis_total,
-            ev_deadline_pressure_mean=float(ev["ev_deadline_pressure_mean"]),
-            ev_recoverability_pressure_mean=float(ev["ev_recoverability_pressure_mean"]),
-            ev_soft_pressure_mean=float(ev.get("ev_soft_pressure_mean", 0.0)),
-            ev_soft_pressure_max=float(ev.get("ev_soft_pressure_max", 0.0)),
-            ev_laxity_min=float(ev["ev_laxity_min"]),
-            ev_laxity_mean=float(ev["ev_laxity_mean"]),
-            ev_carbon_value_mean=float(ev["ev_carbon_value_mean"]),
-            ev_flexibility_mean=float(ev["ev_flexibility_mean"]),
-            diagnostics=diagnostics,
+            **ev,
         )
 
 @dataclass

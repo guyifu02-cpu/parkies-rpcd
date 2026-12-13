@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from parkies.core.diagnostics import note_failure
 from parkies.model.coordination import marginal as _coord
 from parkies.model.constraints.safety import guard_step
 from parkies.model.resources import ev as _ev
@@ -299,25 +298,6 @@ def _account_charging(ctx: StepContext, res: ResourceState, carbon: CarbonState)
     ctx.env.ev_avoided_emission_cum += float(carbon.ev_avoided_emission)
 
 
-def _update_recovery_debt(ctx: StepContext, res: ResourceState):
-    if bool(ctx.cfg.ev_v2g_recovery_debt_enabled):
-        try:
-            if not hasattr(ctx.env, "ev_v2g_recovery_debt") or len(ctx.env.ev_v2g_recovery_debt) != ctx.env.ev.n_types:
-                ctx.env.ev_v2g_recovery_debt = [0.0] * ctx.env.ev.n_types
-            decay = float(ctx.cfg.ev_v2g_recovery_debt_decay) ** ctx.cfg.dt
-            cap_frac = float(ctx.cfg.ev_v2g_recovery_debt_cap_frac)
-            for ev_index in range(ctx.env.ev.n_types):
-                _cap = ctx.env.ev.cap_by_type[ev_index]
-                _debt_cap = max(cap_frac * _cap, 1.0)
-                _dis_e = max(float(res.ed_pt[ev_index]), 0.0) * float(ctx.cfg.dt) / max(float(ctx.env.ev.eta_dis), 1e-6)
-                _ch_e = max(float(res.ec_pt[ev_index]), 0.0) * float(ctx.cfg.dt) * float(ctx.env.ev.eta_ch)
-                ctx.env.ev_v2g_recovery_debt[ev_index] = float(
-                    np.clip(decay * float(ctx.env.ev_v2g_recovery_debt[ev_index]) + _dis_e - _ch_e, 0.0, _debt_cap)
-                )
-        except Exception:
-            note_failure(ctx.env, "ev_v2g_debt")
-
-
 def execute_dispatch(
     ctx: StepContext,
     intent: ActionState,
@@ -336,4 +316,3 @@ def execute_dispatch(
     _execute(ctx, intent, res, carbon, costs, ev_actions, request)
     _record_corrections(ctx, intent, res, audit, baseline)
     _account_charging(ctx, res, carbon)
-    _update_recovery_debt(ctx, res)

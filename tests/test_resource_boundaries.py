@@ -21,7 +21,8 @@ from parkies.model.config import (
 )
 from parkies.model.config.meta import all_fields
 from parkies.model.coordination.marginal import allocate
-from parkies.model.coordination.v2g import Market, discharge_budget
+from parkies.model.coordination.marginal import resource_budgets, CandidateCollector
+from parkies.model.coordination.ev_bids import add_candidates
 from parkies.model.resources import bes, ev, hvac
 from parkies.model.resources.ev_state import MobilityProfile, RecoveryWindow, VehicleState, project_ratio
 from tools import check_phase_flow as flow
@@ -159,20 +160,25 @@ def test_same_value_first_direction_wins_without_double_spending():
     assert left == {"ch": 10.0, "dis": 5.0}
 
 
-def test_queue_hard_limit_vetoes_both_v2g_floors():
-    cfg = CampusConfig(ev_v2g_opportunity_floor_enabled=True)
-    sig = SimpleNamespace(qE=cfg.ev_v2g_global_q_hard)
-    outlook = SimpleNamespace(high_value=True, market=SimpleNamespace(net=1.0))
-    diag = {}
-    assert discharge_budget(cfg, sig, SimpleNamespace(ev_dis_max=50.0), outlook, 40.0, 1.0, diag) == 0.0
-    assert diag["EV_GlobalV2GBlockedByQ"] == 1
-    assert diag["EV_V2GGlobalBudgetScale"] == 0.0
+def test_v2g_budget_has_no_floor_and_respects_ablation():
+    cfg = CampusConfig()
+    envlp = SimpleNamespace(hvac_ch_max_by_building=[0], hvac_dis_max_by_building=[0],
+                            bes_ch_max=0, bes_dis_max=0, ev_flex_ch_max=50, ev_dis_max=40)
+    assert resource_budgets(cfg, {}, envlp)["ev_v2g"] == 0
+    assert resource_budgets(cfg, {"ev_v2g": .25}, envlp)["ev_v2g"] == 10
+    cfg.exp_v2g_enabled = False
+    assert resource_budgets(cfg, {"ev_v2g": 1}, envlp)["ev_v2g"] == 0
 
 
-def test_last_slot_recovery_price_uses_last_slot():
-    cfg = CampusConfig(horizon=2, conservative_profit_v2g_enabled=True)
-    market = Market(cfg, 1, np.array([0.2, 0.9]), np.zeros(2), 0.7, 0.5, 0.0, 1.0)
-    assert market.recovery_price == 0.9
+def test_v2g_prioritizes_slack_and_protects_mandatory_charging():
+    states = [SimpleNamespace(available=True, cap=100, v2g_margin=v) for v in (10, 40, 50)]
+    envelope = SimpleNamespace(ev_flex_ch_max=30, ev_dis_max=30, ev_flex_ch_max_by_type=[10]*3,
+                               ev_dis_max_by_type=[10]*3)
+    candidates = CandidateCollector(CampusConfig())
+    add_candidates(candidates, envelope, {"ev_flex": 0., "ev_v2g": 6.}, states, [0, 0, 1])
+    ranked = sorted(candidates.items, key=lambda c: -c["mv"])
+    assert [c["idx"] for c in ranked] == [1, 0]
+    assert all(c["pmax"] == 6 and c["dir"] == "dis" for c in ranked)
 
 
 def test_phase_checker_tracks_extracted_functions_and_consumption():
@@ -203,9 +209,8 @@ def test_schedule_uses_half_open_hours_and_temperature_margin():
 
 
 def test_deprecated_multiplier_does_not_silently_act_like_a_tunable_weight():
-    with pytest.warns(FutureWarning, match="ev_price_signal_mult"):
-        cfg = make_cfg(7, overrides={"ev_price_signal_mult": 3.0})
-    assert cfg.ev_price_signal_mult == 3.0
+    with pytest.raises(ValueError, match="ev_price_signal_mult"):
+        make_cfg(7, overrides={"ev_price_signal_mult": 3.0})
 
 
 def test_duplicate_groups_keep_distinct_experiment_labels():

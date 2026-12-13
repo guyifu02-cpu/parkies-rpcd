@@ -124,7 +124,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     # requirement and EV must-charge pressure, not merely that PV/WT is high.
     # This avoids creating artificial grid peaks by charging EV/BES at hours
     # with high PV but even higher load.
-    _ev_must = max(float(ev_must_charge), 0.0) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0
+    _ev_must = max(float(ev_must_charge), 0.0) if cfg.omit_signal != "D" and cfg.ev_must_charge_in_renewable_signal else 0.0
     _hvac_for_r = max(float(hvac_load), 0.0) if bool(cfg.hvac_base_in_renewable_signal) else 0.0
     if bool(cfg.rpcd_net_renewable_enabled):
         flex_load = max(float(base_load) + _hvac_for_r + _ev_must, 1e-6)
@@ -163,6 +163,20 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     low_carbon = mu <= mu_low
     high_carbon = mu >= mu_high
 
+    # A5 仅屏蔽相应的调度信息。计费、排放和安全层继续读取真实物理量。
+    omit = cfg.omit_signal
+    if omit == "R":
+        renewable_score = renewable_ratio = 0.
+        high_renewable = low_renewable = False
+    elif omit == "P":
+        price = 0.
+        ec_price = float(cfg.ec_price_carbon_weight) * carbon_price * float(mu) / 1000.
+        high_price = low_price = False
+    elif omit == "C":
+        mu = 0.
+        ec_price = float(price)
+        high_carbon = low_carbon = False
+
     # Scores are guidance signals for teacher/state only.
     charge_score = 0.0
     discharge_score = 0.0
@@ -177,7 +191,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
         discharge_score += 0.34
     if low_renewable:
         discharge_score += float(cfg.renewable_discharge_weight)
-    if grid_pressure > 0:
+    if grid_pressure > 0 and omit != "R":
         discharge_score += min(0.16, grid_pressure / max(float(cfg.grid_scale), 1.0))
     charge_score = float(np.clip(charge_score, 0.0, 1.0))
     discharge_score = float(np.clip(discharge_score, 0.0, 1.0))
@@ -202,7 +216,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
         renewable_net_margin=float(renewable_net_margin), renewable_deficit=float(renewable_deficit),
         renewable_ratio=float(renewable_ratio), renewable_low=float(renewable_low), renewable_high=float(renewable_high),
         renewable_score=float(renewable_score), grid_pressure=float(grid_pressure),
-        q_carbon=float(env.queues.carbon), ec_price=float(ec_price),
+        q_carbon=0. if omit == "C" else float(env.queues.carbon), ec_price=float(ec_price),
         low_price=bool(low_price), high_price=bool(high_price),
         low_carbon=bool(low_carbon), high_carbon=bool(high_carbon),
         low_renewable=bool(low_renewable), high_renewable=bool(high_renewable),
@@ -304,6 +318,11 @@ def build_signals(env, signal, *, bs: float, hp, pv: float, wt: float, envlp) ->
     qE_arr = np.asarray(
         env.queues.ev_deadline, dtype=float).reshape(-1)
 
+    if cfg.omit_signal == "D":
+        qp = dict(qp, qE=0.)
+        qE_arr = np.zeros_like(qE_arr)
+    elif cfg.omit_signal == "C":
+        qp = dict(qp, qC=0.)
     rpcd = components(signal, float(qp["qE"]))
 
     p_net0 = float(bs + np.sum(hp) + float(envlp.ev_must_ch_total) - pv - wt)
@@ -313,13 +332,13 @@ def build_signals(env, signal, *, bs: float, hp, pv: float, wt: float, envlp) ->
         charge=float(signal.charge_score) if signal else 0.0,
         discharge=float(signal.discharge_score) if signal else 0.0,
         renewable=rpcd.R,
-        price=rpcd.P,
-        mu_norm=rpcd.C,
-        lowcarbon=rpcd.lowcarbon,
-        highcarbon=rpcd.highcarbon,
+        price=0. if cfg.omit_signal == "P" else rpcd.P,
+        mu_norm=0. if cfg.omit_signal == "C" else rpcd.C,
+        lowcarbon=0. if cfg.omit_signal == "C" else rpcd.lowcarbon,
+        highcarbon=0. if cfg.omit_signal == "C" else rpcd.highcarbon,
         p_net0=p_net0,
-        surplus=float(np.clip(-p_net0 / cap_scale, 0.0, 1.0)),
-        scarcity=float(np.clip(p_net0 / cap_scale, 0.0, 1.0)),
+        surplus=0. if cfg.omit_signal == "R" else float(np.clip(-p_net0 / cap_scale, 0.0, 1.0)),
+        scarcity=0. if cfg.omit_signal == "R" else float(np.clip(p_net0 / cap_scale, 0.0, 1.0)),
         d=rpcd.D,
         qC=float(qp["qC"]),
         qT=float(qp["qT"]),

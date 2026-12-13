@@ -19,14 +19,23 @@ def robustness_cases(args=None):
 
 
 def a6b_specs():
-    """A6b：碳配额 × 碳队列权重，4 × 4 = 16 个组合。"""
-    out = []
-    for q in ["1.0", "0.9", "0.8", "0.7"]:
-        for sc in ["0.0", "0.50", "0.70", "1.05"]:
-            qf, sf = float(q), float(sc)
-            label = f"A6b1_QR{qf:.2f}_QS{sf:.2f}"
-            out.append(Case(label, dict(
-                carbon_daily_quota=12000.0 * qf, ec_price_carbon_weight=1.0,
-                queue_drift_carbon_scale=sf,
-                carbon_queue_decay=1.0 if sf > 0 else 0.0, config=label)))
-    return out
+    """图 4-19 的四档配额与三档队列权重。"""
+    return [
+        Case(f"A6b1_QR{q:.2f}_QS{scale:.2f}",
+             dict(carbon_daily_quota=12000. * q, ec_price_carbon_weight=1.,
+                  queue_drift_carbon_scale=scale, carbon_queue_decay=1.))
+        for q in (1., 1.03, 1.06, 1.10) for scale in (.5, 1., 1.5)
+    ]
+
+
+def behavior_cases():
+    """表 4-9、4-10。三个随机组按行为种子配对，复用同一训练策略。"""
+    cases = [Case("deterministic", group="deterministic")]
+    for group in ("EV", "HVAC", "joint"):
+        for seed in range(1, 21):
+            cases.append(Case(f"{group}_{seed}", dict(
+                behavior_seed=seed, ev_stochastic=group != "HVAC", ev_arrival_sigma=.4,
+                ev_no_trip_prob=0., ev_early_return_prob=0.,
+                ev_soc_sigma=.05, ev_mileage_sigma=.05, hvac_pref_sigma=.25 if group != "EV" else 0.,
+            ), group=group))
+    return cases

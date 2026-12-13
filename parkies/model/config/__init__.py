@@ -65,6 +65,8 @@ class CampusConfig:
         for key in ("eta_ch", "eta_dis", "ev_eta_ch", "ev_eta_dis"):
             if not 0 < getattr(self, key) <= 1:
                 raise ValueError(f"{key} must be in (0, 1]")
+        if self.omit_signal not in ("", "R", "P", "C", "D"):
+            raise ValueError("omit_signal must be empty or one of R, P, C, D")
         if self.ev_stochastic and not (0 <= self.ev_no_trip_prob <= 1
                                       and 0 <= self.ev_early_return_prob <= 1 - self.ev_no_trip_prob):
             raise ValueError("Invalid EV trip probabilities")

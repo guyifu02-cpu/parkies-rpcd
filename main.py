@@ -3,7 +3,7 @@
 
 用法
 ----
-    python main.py list            # 列出 16 个实验
+    python main.py list            # 列出 第四章实验
     python main.py run E1 --step-minutes 15  # 日内 96 步，独立保存
     python main.py run E1          # 小时基线 24 步
     python main.py run E1 --episodes 10 --seeds 2024 --out runs
@@ -13,7 +13,7 @@
 
 结构
 ----
-    params.py         实验参数（唯一真源）
+    specs/            实验参数（唯一真源）
     experiments.py    全部实验（一个入口 run_case）
     parkies/          模型 / 算法 / 指标 / 框架（被实验调用）
     results/          实验结果
@@ -44,12 +44,9 @@ def _parse(argv: list[str]):
     a.episodes = P.EPISODES
     a.seeds = None
     a.methods = None
-    a.eval_every = None
     a.out = str(ROOT / "results")
     a.device = None
     a.dry_run = False
-    a.e1_scenario = "conflict"
-    a.include_boundary = False
     a.robust_levels = [0.1, 0.2, 0.3]
     a.policy_safety_layer = False
     a.comfort_threshold = 1e-9
@@ -68,7 +65,7 @@ def _parse(argv: list[str]):
             key = tok[2:].replace("-", "_")
             if key == "step_minutes" and (i + 1 >= len(argv) or argv[i + 1] not in ("15", "60")):
                 raise SystemExit("--step-minutes 只接受 15 或 60")
-            if key in ("dry_run", "include_boundary", "policy_safety_layer"):
+            if key in ("dry_run", "policy_safety_layer"):
                 setattr(a, key, True)
                 i += 1
                 continue
@@ -111,8 +108,8 @@ def cmd_smoke(step_minutes=60) -> int:
     cfg, env = make_env(2024, overrides=experiments.time_overrides(step_minutes))
     m = compute_metrics(rollout_policy(env, rule_policy), cfg, env)
     print(f"env ok: horizon={cfg.horizon}, dt={cfg.dt}h, state_dim={cfg.state_dim}")
-    print(f"rule baseline: net_cost={m['net_cost']:.1f} CNY, "
-          f"carbon_excess={m['carbon_excess']:.0f} kg, feasible={bool(m['OverallFeasible'])}")
+    print(f"rule baseline: net_cost={m['NetCost']:.1f} CNY, "
+          f"carbon_excess={m['CarbonExcess']:.0f} kg, feasible={bool(m['OverallFeasible'])}")
     print("SMOKE TEST PASSED.")
     return 0
 

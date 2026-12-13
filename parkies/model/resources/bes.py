@@ -92,7 +92,7 @@ def step(env, bc: float, bd: float, charge_mu: float, mu: float):
 
 def add_candidates(cand, cfg, soc: float, sig, envlp, intent,
                    bes_ch_budget: float, bes_dis_budget: float) -> None:
-    """BES 候选：在"充/放"两个方向里保留边际价值更高的一侧。
+    """单电池单向预算无须再次做经济决策。仅双向竞争时按边际价值仲裁。
 
     除共享信号外，还计入 SOC 相对参考的缺口/充盈、BES 的碳价值，
     以及切换损耗（充放切换的固定代价）。
@@ -100,6 +100,8 @@ def add_candidates(cand, cfg, soc: float, sig, envlp, intent,
     注意：恢复队列影子价 qB 在充/放两侧必须异号（充侧 +w*qB、放侧 -w*qB）。
     同号时二选一的比较会把该项精确抵消，队列影子价永远到不了资源层。
     """
+    if max(bes_ch_budget, bes_dis_budget) <= 0:
+        return
     soc_norm = float((float(soc) - float(cfg.bes_soc_min))
                      / max(float(cfg.bes_soc_max) - float(cfg.bes_soc_min), 1e-6))
     soc_gap = max(0.0, (float(cfg.bes_soc_ref) - float(soc)) / max(float(cfg.bes_capacity), 1.0))
@@ -110,7 +112,7 @@ def add_candidates(cand, cfg, soc: float, sig, envlp, intent,
                  + float(cfg.mv_bes_q_w) * sig.qB
                  - float(cfg.mv_qc_w) * sig.qC * sig.mu_norm
                  - float(cfg.mv_sat_w) * soc_norm
-                 + float(cfg.mv_action_bias) * float(intent.get("bes_ch", 0.0)))
+                 + float(cfg.mv_action_bias) * float(intent.get("bes_ch", 0.0))) if bes_ch_budget > 0 else -np.inf
     bes_mv_dis = (float(cfg.mv_highcarbon_w) * sig.highcarbon
                   + float(cfg.mv_price_w) * sig.price
                   + float(cfg.mv_qc_w) * sig.qC
@@ -119,7 +121,7 @@ def add_candidates(cand, cfg, soc: float, sig, envlp, intent,
                   - float(cfg.mv_bes_q_w) * sig.qB
                   - 0.10 * float(cfg.bes_switch_w)
                   - float(cfg.mv_depletion_w) * (1.0 - soc_norm)
-                  + float(cfg.mv_action_bias) * float(intent.get("bes_dis", 0.0)))
+                  + float(cfg.mv_action_bias) * float(intent.get("bes_dis", 0.0))) if bes_dis_budget > 0 else -np.inf
     if bes_mv_ch >= bes_mv_dis:
         cand.add("bes", 0, "ch", bes_mv_ch, min(float(envlp.bes_ch_max), bes_ch_budget), "bes_ch")
     else:

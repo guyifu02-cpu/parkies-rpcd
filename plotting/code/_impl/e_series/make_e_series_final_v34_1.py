@@ -88,97 +88,6 @@ def make_fig01():
     save_all(fig, 'fig01_training_safety_advantage_final', 'E2 1x2 convergence (a,b)')
 
 
-def make_fig01b():
-    """新增图（论文 4-5 的另外两个子图）：(c) 累计四约束债务、(d) 分层不安全步率。
-
-    独立成 1×2 一张图，画法与版式完全沿用 make_fig01()，不改动数据。
-    """
-    e2 = base.e2_orig.copy()
-    methods = [m for m in ['RPCD-LyDDPG','DDPG','TD3','SAC'] if m in set(e2['method'])]
-    DARK = {'RPCD-LyDDPG':'#0b4f8a','DDPG':'#b00020','TD3':'#176f2c','SAC':'#6b3fa0'}
-    fig, axes = plt.subplots(1, 2, figsize=py_style.cm('double'), constrained_layout=True)
-
-    # (c) 累计四约束债务：优先用「每回合验证」实测数据（本轮用完全模型跑出）。
-    # 每回合代价 = ComfortViolation + BES_FinalSOCDev + EV_TerminalGap + CarbonExcess
-    # （与 experiments/metric_schema.py 的 ConstraintCost_Total 定义一致），逐回合累加即得光滑曲线。
-    from plotting.code.pfig import paths as _paths
-    ax = axes[0]
-    COMP = ['ComfortViolation', 'BES_FinalSOCDev', 'EV_TerminalGap', 'CarbonExcess']
-    _ok = False
-    _derived = _paths.DATA_ROOT / 'derived' / 'e2_perepisode_validation_constraint_cost.csv'
-    if _derived.exists():
-        try:
-            dd = pd.read_csv(_derived)
-            for m in methods:
-                sub = dd[dd['method'] == m].sort_values('episode')
-                if sub.empty:
-                    continue
-                _ok = True
-                ax.semilogy(sub['episode'].to_numpy(float),
-                            np.maximum(sub['cum_cost'].to_numpy(float), 1e-1),
-                            color=DARK[m], lw=1.8, label=m)
-        except Exception:
-            _ok = False
-    if not _ok:
-        # 兜底 1：逐回合训练日志累积（5 seed 平均）
-        log_dir = (_paths.DATA_ROOT / '.' / 'E02_E2_training_curves'
-                   / 'raw' / 'train_episode_logs')
-        if log_dir.exists():
-            for m in methods:
-                files = sorted(log_dir.glob(f'{m}_s*_train_episode_log.csv'))
-                curves = []
-                for f in files:
-                    try:
-                        d = pd.read_csv(f, usecols=lambda c: c in COMP or c == 'episode')
-                    except Exception:
-                        continue
-                    if not all(c in d.columns for c in COMP):
-                        continue
-                    cost = (d[COMP].apply(pd.to_numeric, errors='coerce').fillna(0.0)
-                            .clip(lower=0.0).sum(axis=1).to_numpy(float))
-                    curves.append(np.cumsum(cost))
-                if not curves:
-                    continue
-                _ok = True
-                n = min(len(c) for c in curves)
-                cum = np.vstack([c[:n] for c in curves]).mean(axis=0)
-                ax.semilogy(np.arange(1, n + 1), np.maximum(cum, 1e-1),
-                            color=DARK[m], lw=1.8, label=m)
-    if not _ok:   # 兜底 2：30 个验证检查点插值
-        from scipy.interpolate import PchipInterpolator
-        g = e2.groupby(['method','episode'])['CumulativeConstraintCost_Total'].mean().reset_index()
-        for m in methods:
-            sub = g[g['method']==m].sort_values('episode')
-            sub = sub[sub['CumulativeConstraintCost_Total'].notna()]
-            if sub.empty: continue
-            x = sub['episode'].to_numpy(float)
-            y = np.maximum(sub['CumulativeConstraintCost_Total'].to_numpy(float), 1e-6)
-            if len(x) >= 3:
-                xs = np.linspace(x.min(), x.max(), 300)
-                ax.semilogy(xs, 10.0 ** PchipInterpolator(x, np.log10(y))(xs),
-                            color=DARK[m], lw=1.8, label=m)
-    ax.set_xlabel('训练回合'); ax.set_ylabel('累计四约束债务')
-    ax.set_title('（c）累计四约束债务', pad=4)
-    ax.legend(loc='upper left', frameon=False, fontsize=7, handlelength=1.1,
-              labelspacing=0.2, borderaxespad=0.25)
-
-    # (d) 分层不安全步率 Raw / Coord / Executed
-    ax = axes[1]
-    rp = e2[e2['method']=='RPCD-LyDDPG'].sort_values('episode')
-    def _layered(col, label, color):
-        g = rp.groupby('episode')[col].agg(['mean','std']).reset_index()
-        ax.plot(g['episode'], g['mean'], label=label, color=color, lw=1.6)
-        ax.fill_between(g['episode'], g['mean']-g['std'], g['mean']+g['std'],
-                        color=color, alpha=0.15, lw=0, zorder=1)
-    _layered('EpisodeSafeBCRawRiskActiveRate', 'Raw', '#d62728')
-    _layered('EpisodeSafeBCCoordRiskActiveRate', 'Coord', '#ff7f0e')
-    ax.axhline(0, color='#2ca02c', lw=1.6, label='Executed', zorder=3)
-    ax.set_xlabel('训练回合'); ax.set_ylabel('不安全步率'); ax.set_title('（d）分层不安全步率', pad=4)
-    ax.set_ylim(0, 0.48)   # 顶部留白，图例放右上时不压 Raw 曲线
-    ax.legend(loc='upper right', frameon=False, fontsize=7, handlelength=1.1, labelspacing=0.2, borderaxespad=0.25)
-
-    save_all(fig, 'fig01cd_training_safety_layers_final', 'E2 1x2 safety layers (c,d)')
-
 def make_fig02():
     d = base.add_composite_violation_index(base.e1)
     avg = d.groupby('method', as_index=False).mean(numeric_only=True)
@@ -379,7 +288,6 @@ def write_readme(preview_path):
 
 def main():
     make_fig01()
-    make_fig01b()        # 新增：4-5 的 (c)(d) 单独成 1×2 一张图
     make_fig02()
     make_fig03()
     make_fig04()

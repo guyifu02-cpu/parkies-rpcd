@@ -61,17 +61,8 @@ class Experiment:
     eval_every: int
     # True: 每个 case 单独训练；False: 训练一次基准，再冻结遍历所有 case
     train_per_case: bool = False
-    group_keys: Tuple[str, ...] = ("method",)
-    table_prefix: str = ""
+    filename: str = ""
     include_trace: bool = False
-    # 检查点选择协议：E1/E2 用 same_seed_then_validation，扫描类用 validation_3seed
-    ckpt_mode: str = "validation_3seed"
-    log_file: str = ""
-    trace_file: str = ""
-    style: str = "episode"          # episode / sweep / train_sweep
-    # 逐 case 的额外指标（例如 A1 的 HVAC 灵活性诊断列）
-    extra_metrics: Callable[[Any], Dict[str, Any]] | None = None
-    post: Callable[..., Any] | None = None
 
     def resolve_cases(self, args: Any = None) -> Tuple[Case, ...]:
         """把 cases 解析成 tuple（可调用则用 args 现算）。"""
@@ -79,4 +70,3 @@ class Experiment:
         if callable(cases):
             return tuple(cases(args))
         return tuple(cases)
-
