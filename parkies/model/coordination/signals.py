@@ -98,6 +98,8 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     cfg = env.cfg
     d = getattr(env, "data", {})
     prices = d.get("price", np.array([price])) if isinstance(d, dict) else np.array([price])
+    stop = cfg.experiment.forecast_stop(t)
+    prices = prices[:stop]
     price_low = float(getattr(cfg, "carbon_price_low", quantile(prices, 0.35, price)))
     price_high = float(getattr(cfg, "carbon_price_high", quantile(prices, 0.70, price)))
 
@@ -108,7 +110,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
         _pv, _wt, _base_sum = profiles(env)
         _mu_prof = np.asarray([
             env._grid_mu(k, float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0)
-            for k in range(len(_pv))
+            for k in range(min(stop, len(_pv)))
         ], dtype=float)
         mu_low_dyn = quantile(_mu_prof, 0.35, mu)
         mu_high_dyn = quantile(_mu_prof, 0.70, mu)
@@ -135,7 +137,7 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     renewable_ratio = renewable_available / flex_load
     try:
         _pv, _wt, _base_sum = profiles(env)
-        _ren_ratio_prof = (_pv + _wt) / np.maximum(_base_sum, 1e-6)
+        _ren_ratio_prof = (_pv[:stop] + _wt[:stop]) / np.maximum(_base_sum[:stop], 1e-6)
         renewable_low = quantile(_ren_ratio_prof, float(cfg.renewable_low_quantile), renewable_ratio)
         renewable_high = quantile(_ren_ratio_prof, float(cfg.renewable_high_quantile), renewable_ratio)
     except Exception:

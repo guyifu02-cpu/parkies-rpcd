@@ -5,6 +5,7 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
+from parkies.model.config.protocol import queue_coefficients
 from parkies.core.numeric import clip as _clip, quantile as _quantile
 from parkies.model.resources import hvac as _hvac_res
 from parkies.model.resources.ev_state import (
@@ -78,68 +79,6 @@ def _ev_next_departure_slot(env, i: int, t: int) -> int | None:
     return None
 
 
-# ======================================================================
-# 以下为 EV 车队状态机（原 parkies/model/ev.py，已并入本模块）
-# ======================================================================
-
-def mobility_profiles(cfg, fleet):
-    """按车型匹配原始可用窗口和行驶能耗，同一随机种子同时控制两条曲线。"""
-    t = np.arange(cfg.horizon)
-    drive = np.zeros((fleet.n_types, cfg.horizon))
-    available = np.zeros_like(drive, dtype=bool)
-    for i, typ in enumerate(fleet.types):
-        name = str(typ[0]).lower()
-        cap = fleet.cap_by_type[i]
-        if "private" in name:
-            available[i] = (t >= 20) | (t < 7) | ((t >= 9) & (t < 17))
-            trips = ((7, 9, .080), (17, 19, .070))
-        elif "taxi" in name:
-            available[i] = (t >= 11) & (t < 13)
-            trips = ((8, 11, .045), (14, 18, .060))
-        elif "bus" in name:
-            available[i] = (t >= 22) | (t < 5) | ((t >= 10) & (t < 14))
-            trips = ((6, 9, .035), (16, 20, .045))
-        else:
-            available[i] = (t >= 18) | (t < 8)
-            trips = ((7, 11, .060), (15, 17, .040))
-        for start, end, fraction in trips:
-            drive[i, start:end] = fraction * cap
-
-    if not cfg.ev_stochastic or not fleet.n_types:
-        return available, drive
-    seed = cfg.behavior_seed if cfg.behavior_seed is not None else cfg.scenario_seed
-    rng = np.random.default_rng(int(cfg.seed if seed is None else seed) * 7919 + 13)
-    for i in range(fleet.n_types):
-        shift = int(round(rng.normal(0., cfg.ev_arrival_sigma)))
-        if shift:
-            available[i] = np.roll(available[i], shift)
-            drive[i] = np.roll(drive[i], shift)
-        event = rng.random()
-        if event < cfg.ev_no_trip_prob:
-            available[i] = True
-            drive[i] = 0.
-        elif event < cfg.ev_no_trip_prob + cfg.ev_early_return_prob:
-            advance_last_return(available[i], drive[i])
-        sigma = cfg.ev_mileage_sigma
-        if sigma > 0:
-            drive[i] *= np.clip(1. + rng.normal(0., sigma), max(0., 1. - 3. * sigma), 1. + 3. * sigma)
-
-    fleet.soc_init = [
-        float(np.clip(soc * (1. + rng.normal(0., cfg.ev_soc_sigma)), low, high))
-        for soc, low, high in zip(fleet.soc_init, fleet.soc_min, fleet.soc_max)
-    ]
-    return available, drive
-
-
-def advance_last_return(available: np.ndarray, drive: np.ndarray) -> None:
-    """将最后一次返场提前一格，仅缩短对应的出行段。"""
-    returns = np.flatnonzero(~available & np.roll(available, -1))
-    if returns.size:
-        slot = int(returns[-1])
-        available[slot] = True
-        drive[slot] = 0.0
-
-
 def _recovery_window(env, t: int) -> RecoveryWindow:
     """每次快照只按车型顺序汇总一次充电容量，每个未来时段只预测一次电网余量。"""
     cfg = env.cfg
@@ -154,8 +93,12 @@ def _recovery_window(env, t: int) -> RecoveryWindow:
             active |= plugged
             total[plugged] += max(float(typ[3]) * float(typ[1]), 0.0)
         headroom = np.zeros_like(total)
-        for k in np.flatnonzero(active):
+        # 窗外只知道车队预约计划。用最后一个预测时段的可用功率作持久性估计。
+        length = cfg.experiment.forecast_stop(t) - t - 1
+        for k in np.flatnonzero(active[:length]):
             headroom[k] = _ev_grid_headroom(env, t + 1 + int(k))
+        if length < total.size:
+            headroom[length:] = headroom[length - 1] if active[length - 1] else _ev_grid_headroom(env, t + length)
     return RecoveryWindow(float(cfg.dt), float(env.ev.eta_ch), total, headroom, float(margin))
 
 
@@ -293,7 +236,7 @@ class EVController:
             charge_priority += 0.20
         if high_renewable:
             charge_priority += 0.30 + 0.15 * float(np.clip(renewable_score, 0.0, 1.0))
-        if t < 7 or t >= 22:
+        if t * cfg.dt < 7 or t * cfg.dt >= 22:
             charge_priority += 0.08
         if charge_priority > 0.25 and st.service_deficit > 0.04 * st.cap:
             strength = 0.12 + 0.42 * min(1.0, st.service_deficit / max(0.30 * st.cap, 1.0)) + 0.18 * float(np.clip(renewable_score, 0.0, 1.0))
@@ -327,8 +270,9 @@ class EVController:
         bs = float(d["base"][:, tt].sum())
         if mu is None:
             mu = float(env._grid_mu(tt, pv, wt, bs + 1.0)) if hasattr(env, "_grid_mu") else float(env.carbon.mu_grid(pv, wt, bs + 1.0))
-        pl = _quantile(d["price"], 0.35, 0.45)
-        ph = _quantile(d["price"], 0.70, 0.80)
+        stop = cfg.experiment.forecast_stop(tt)
+        pl = _quantile(d["price"][:stop], 0.35, 0.45)
+        ph = _quantile(d["price"][:stop], 0.70, 0.80)
         try:
             _pv = np.asarray(d.get("pv", []), dtype=float)
             _base = np.asarray(d.get("base", []), dtype=float)
@@ -337,7 +281,7 @@ class EVController:
             _mu_prof = np.asarray([
                 (env._grid_mu(k, float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0)
                  if hasattr(env, "_grid_mu") else env.carbon.mu_grid(float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0))
-                for k in range(min(len(_pv), len(_wt), len(_base_sum)))
+                for k in range(min(stop, len(_pv), len(_wt), len(_base_sum)))
             ], dtype=float)
             cl = _quantile(_mu_prof, 0.35, 0.48)
             ch = _quantile(_mu_prof, 0.70, 0.58)
@@ -377,11 +321,11 @@ class EVController:
         the remaining plug-in opportunity.  This queue is the EV deadline shadow
         price used by the state, reward and GES coordinator.
         """
-        decay = float(self.cfg.ev_deadline_queue_decay)
+        decay, weight = queue_coefficients(self.cfg.ev_deadline_queue_decay, self.cfg.dt)
         gain = float(self.cfg.ev_deadline_queue_gain)
         eps = float(self.cfg.ev_deadline_queue_eps)
         pressure = float(getattr(st, "recoverability_pressure", st.deadline_deficit / max(st.cap, 1.0)))
-        return max(0.0, decay * float(q_prev) + gain * pressure - eps)
+        return max(0.0, decay * float(q_prev) + gain * pressure * weight - eps * weight)
 
     def deadline_norm_mean(self, states: List[EVControlState]) -> float:
         if not states:

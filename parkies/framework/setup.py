@@ -202,6 +202,9 @@ def make_cfg(
         else:
             flat[name] = value
     overrides = flat
+    if "dt" in overrides and "horizon" not in overrides:
+        if overrides["dt"] in (1.0, 0.25):
+            overrides["horizon"] = round(24 / overrides["dt"])
     fields = DEFAULTS
     keys = set(overrides)
     for name in _DEPRECATED_KEYS.intersection(keys):
@@ -392,7 +395,7 @@ def _apply_env_experiment_modifiers(env: ParkIESEnv) -> ParkIESEnv:
             data["price"] = np.asarray(data["price"], dtype=float) * (1.0 + rng.normal(0.0, lv, size=len(data["price"])))
             data["price"] = np.clip(data["price"], 0.05, None)
         if "price" in data and int(cfg.exp_price_shift_hours or 0) != 0:
-            data["price"] = np.roll(np.asarray(data["price"], dtype=float), int(cfg.exp_price_shift_hours))
+            data["price"] = np.roll(np.asarray(data["price"], dtype=float), round(cfg.exp_price_shift_hours / cfg.dt))
         if bool(cfg.exp_source_noise):
             lv = float(cfg.exp_stress_level)
             rng = np.random.default_rng(int(cfg.seed) + 303)

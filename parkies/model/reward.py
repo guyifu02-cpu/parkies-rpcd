@@ -54,7 +54,7 @@ def _opportunity_cost(ctx: StepContext, res: ResourceState, carbon: CarbonState)
     if _ev._ev_enabled(ctx.env):
         remain = ctx.cfg.horizon - ctx.t
         future_i = min(ctx.t + 1, ctx.cfg.horizon - 1)
-        future_p = np.mean(ctx.data["price"][future_i:]) if remain > 1 else ctx.data["price"][ctx.t]
+        future_p = np.mean(ctx.data["price"][future_i:ctx.cfg.experiment.forecast_stop(ctx.t)]) if remain > 1 else ctx.data["price"][ctx.t]
         fwd_coeff = ctx.cfg.fwd_coeff_base * (1.0 + 1.0 * min(carbon.mu / 0.8, 1.0))
         soc_gap = max(0, ctx.env.ev.soc_ref[0] - ctx.env.soc_ev[0]) / max(
             ctx.env.ev.types[0][1] * ctx.env.ev.types[0][2], 1
@@ -172,11 +172,15 @@ def _instant_objective(
     baseline_instant_comfort = float(ctx.cfg.baseline_instant_comfort_w) * float(comfort) ** 2
     if mode in ("instant_control_with_ev_user_service", "instant_ev_service") and _ev._ev_enabled(ctx.env):
         _baseline_service(ctx, res, costs)
+    dt = ctx.cfg.dt
+    costs.baseline_ev_user_service *= dt
+    costs.baseline_ev_action_tracking *= dt
+    costs.baseline_ev_v2g_service_credit *= dt
     return (
         ctx.cfg.V_medium * energy_cost
         + costs.curtail_obj
         + baseline_instant_carbon
-        + baseline_instant_comfort
+        + baseline_instant_comfort * dt
         + costs.baseline_ev_user_service
         + costs.baseline_ev_action_tracking
         - costs.baseline_ev_v2g_service_credit
@@ -247,6 +251,14 @@ def compute_reward(
     )
     costs.hvac_soc_drift_cost = float(ctx.cfg.hvac_soc_drift_w) * float(np.mean(np.square(queues.hvac_queue_pressure)))
 
+    # 按持续时间累计状态惩罚。能量、排放、动作跳变和离站/终端事件仅结算一次。
+    dt = ctx.cfg.dt
+    costs.grid_peak_soft *= dt
+    costs.hvac_soc_drift_cost *= dt
+    costs.ev_asym_pen *= dt
+    costs.ev_deadline_cost *= dt
+    costs.ev_safety_every_step *= dt
+    costs.dissat *= dt
     if costs.instant_baseline_reward:
         obj = _instant_objective(ctx, res, carbon, costs, energy_cost, comfort, smooth, deg_cost, mode)
     else:
@@ -254,20 +266,20 @@ def compute_reward(
             ctx.cfg.V_medium * energy_cost
             + costs.curtail_obj
             + (queues.d_coupled if ctx.cfg.lyapunov_enabled else 0.0) / queues.drift_scale
-            + ctx.cfg.soc_instant_w * (res.be / max(ctx.cfg.soc_scale, 1)) ** 2
+            + ctx.cfg.soc_instant_w * (res.be / max(ctx.cfg.soc_scale, 1)) ** 2 * dt
             + smooth
             + costs.ev_asym_pen
-            + opp_cost
+            + opp_cost * dt
             + (
                 carbon.carbon_obj
                 if ctx.cfg.carbon_load_core
                 else (carbon.cc_tax - carbon.r_ev_carbon + carbon.carbon_synergy)
             )
             + costs.dissat
-            + gta_bonus
+            + gta_bonus * dt
             + deg_cost
             + costs.ev_safety_every_step
-            + ev_recover_cost
+            + ev_recover_cost * dt
             + costs.ev_deadline_cost
             + costs.grid_peak_soft
             + costs.grid_ramp_soft
@@ -276,6 +288,7 @@ def compute_reward(
         )
     _service_cost(ctx, res, costs)
     # [spec:ev_service] 离站缺口和 [spec:bes_terminal] 日末电池偏差均按原时点加入。
+    costs.ev_service_cost *= dt
     obj += costs.ev_service_cost
 
     # [spec:ev_service] 离站缺口终端惩罚：res.terminal_gap = measure_ev_service(...)

@@ -34,12 +34,7 @@ def _scale_ev_types(count_scale: float = 1.0, target_delta: float = 0.0, init_de
     Tuple format: (name, n, cap, p_ch, p_dis, soc_init, soc_ref, soc_min,
     soc_max, price_w, soc_w, bias, subsidy_w, carbon_w).
     """
-    base = (
-        ("private", 120, 50, 7, 5, 0.7, 0.80, 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),
-        ("taxi", 40, 60, 30, 20, 0.5, 0.85, 0.2, 0.90, 1.0, 0.5, -0.5, 0.5, 0.8),
-        ("bus", 20, 200, 60, 40, 0.8, 0.90, 0.3, 0.90, 0.5, 2.0, -1.5, 0.3, 0.3),
-        ("logistic", 20, 80, 22, 15, 0.6, 0.50, 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
-    )
+    base = make_ev_types()
     out = []
     for t in base:
         tt = list(t)
@@ -144,22 +139,27 @@ def homogeneity_specs() -> List[EVExperimentSpec]:
     return [
         _spec("A3-1_homogeneity", "H0_HomogeneousFull",
               "All four aggregate EV classes use identical physical and user parameters under common commute windows.",
+              overrides={"ev_mobility_profile": "uniform"},
               ev_types=make_ev_types(homogeneous_params=hom),
               tag="EV同质基准", mech="Homogeneous mobile storage baseline under nominal operation."),
         _spec("A3-1_homogeneity", "H1_Homo_MildSOCDispersion",
               "Homogeneous fleet with mild type-level initial-SOC dispersion.",
-              ev_types=make_ev_types(homogeneous_params=hom, init_soc={"private": 0.50, "taxi": 0.58, "bus": 0.68, "logistic": 0.74}),
+              overrides={"ev_mobility_profile": "uniform"},
+              ev_types=make_ev_types(homogeneous_params=hom, init_soc={"private": 0.50, "taxi": 0.58, "bus": 0.68, "logistic": 0.72}),
               tag="SOC异质", mech="Mild SOC dispersion changes flexible charging/V2G room."),
         _spec("A3-1_homogeneity", "H2_Homo_MildDeadlineHetero",
               "Homogeneous physical fleet with nominal type-specific plug-in windows.",
+              overrides={"ev_mobility_profile": "typed_uniform_energy"},
               ev_types=make_ev_types(homogeneous_params=hom),
               tag="deadline异质", mech="Nominal deadline heterogeneity without service-boundary stress."),
         _spec("A3-1_homogeneity", "H3_Hetero_TypeOnly",
               "Different vehicle capacities/power/targets with common commute availability.",
+              overrides={"ev_mobility_profile": "commute"},
               ev_types=make_ev_types(),
               tag="车型异质", mech="Physical vehicle-class heterogeneity changes aggregate power and SOC margins."),
         _spec("A3-1_homogeneity", "H4_HeterogeneousNominal",
               "Nominal heterogeneous EV fleet with type-specific availability and driving profile.",
+              overrides={"ev_mobility_profile": "typed"},
               ev_types=make_ev_types(),
               tag="完全异质", mech="Realistic but non-extreme mobile-storage heterogeneity."),
     ]
@@ -236,11 +236,12 @@ def target_soc_specs() -> List[EVExperimentSpec]:
 def dwell_time_specs() -> List[EVExperimentSpec]:
     modes = [
         ("D0_LongDwellPlus20", "long_plus20", "Plug-in windows expanded by about 20%."),
-        ("D1_NominalDwell", "type_default", "Nominal v7.2a plug-in windows."),
+        ("D1_NominalDwell", "typed", "Nominal type-specific plug-in windows."),
         ("D2_ShortDwellMinus20", "short_minus20", "Plug-in windows shortened by about 20%."),
     ]
     return [_spec("A3-6_dwell_deadline", name, desc,
                   ev_types=make_ev_types(),
+                  overrides={"ev_mobility_profile": mode},
                   tag="停留时间/deadline", mech="Nominal dwell-window variation tests EV recoverability without boundary stress.")
             for name, mode, desc in modes]
 
@@ -352,5 +353,5 @@ def selected_ev_specs(mode: str = "core", groups: Optional[Sequence[str]] = None
 
 
 def ev_fleet_specs():
-    """A3：EV 车队实验的核心子集（与旧 SPECS["ev_fleet"] 完全一致）。"""
+    """A3 主实验。各扫描轴共用修订后的车型出行基准。"""
     return selected_ev_specs(mode="core")

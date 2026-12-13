@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from typing import Dict
 
 import numpy as np
+
+from parkies.model.config.protocol import queue_coefficients
 from parkies.core.diagnostics import note_failure
 
 
@@ -162,6 +164,12 @@ class LyapunovQueues:
                      / max(cfg.grid_queue_norm, 1))
 
         # ---- 汇总：核心四项 +（可选）电网/峰值 ----
+        # 碳到达量已经是每步 kg。其余压力按小时积分。
+        dcomfort *= cfg.dt
+        dbes *= cfg.dt
+        dev *= cfg.dt
+        dg *= cfg.dt
+        dpeak *= cfg.dt
         _qv_core = np.array([dcomfort, dbes, dev, dca], dtype=float)
         d_coupled = float(_qv_core.sum())
         if _grid_in_core:
@@ -200,7 +208,7 @@ class LyapunovQueues:
             _daily_margin = max(0.0, float(cfg.rpcd_carbon_queue_daily_margin))
             if _daily_margin > 1e-9:
                 _remaining_steps = max(int(cfg.horizon) - int(t), 1)
-                carbon_queue_quota_t = max(float(cfg.carbon_quota_min_step),
+                carbon_queue_quota_t = max(float(cfg.carbon_quota_min_step) * cfg.dt,
                                            float(carbon_queue_quota_t) - _daily_margin / _remaining_steps)
         self.carbon = env.carbon_load.queue_next(self.carbon, em, carbon_queue_quota_t)
 
@@ -216,8 +224,8 @@ class LyapunovQueues:
                      * ((t + 1.0) / max(float(cfg.horizon), 1.0)))
         _bes_pressure = float(cfg.bes_unified_queue_gain) * _bes_ramp * _bes_gap_norm
         _bes_eps_eff = float(cfg.bes_unified_queue_eps)
-        self.bes = max(0.0, float(cfg.bes_queue_decay) * self.bes
-                         + _bes_pressure - _bes_eps_eff)
+        decay, weight = queue_coefficients(cfg.bes_queue_decay, cfg.dt)
+        self.bes = max(0.0, decay * self.bes + _bes_pressure * weight - _bes_eps_eff * weight)
 
         # ==================== ③ EV 截止服务队列 ====================
         # [spec:ev_service] 口径 = measure_ev_service(departure_gap)；
@@ -228,7 +236,7 @@ class LyapunovQueues:
             self.ev_deadline[i] = env.ev_ctrl.deadline_queue_next(self.ev_deadline[i], st)
             # 诊断队列：EV 欠额，仅用于 dissat 惩罚项。
             ev_sr_i = ec_pt[i] * cfg.dt + 0.5 * ed_pt[i] * cfg.dt
-            _arr_base = cfg.ev_queue_arrival_base
+            _arr_base = cfg.ev_queue_arrival_base * cfg.dt
             self.ev_demand[i] = max(self.ev_demand[i] - ev_sr_i + _arr_base, 0.0)
         _ev_deadline_norm_mean = env.ev_ctrl.deadline_norm_mean(_ev_states_post)
         dissat = cfg.ev_dissat_w * sum(
@@ -246,22 +254,23 @@ class LyapunovQueues:
                 env, min(t + 1, cfg.horizon - 1), carbon_sig)
         except Exception:
             _hvac_queue_pressure = np.zeros(nq, dtype=float)
+        decay, weight = queue_coefficients(cfg.hvac_esoc_queue_decay, cfg.dt)
         for i in range(nq):
             m = env.cl == i
             ccv = float(cv[m].sum()) if m.sum() > 0 else 0.0
             _hvac_queue_arrival[i] = (float(cfg.hvac_esoc_queue_gain) * float(_hvac_queue_pressure[i])
                                       + float(cfg.hvac_cv_queue_gain) * ccv)
-            self.comfort[i] = max(0.0, float(cfg.hvac_esoc_queue_decay) * self.comfort[i]
-                                    + _hvac_queue_arrival[i] - float(cfg.hvac_esoc_queue_eps))
+            self.comfort[i] = max(0.0, decay * self.comfort[i]
+                                    + _hvac_queue_arrival[i] * weight - cfg.hvac_esoc_queue_eps * weight)
 
         # ==================== ⑤ 诊断队列（不进漂移）====================
         subsidy_cost_total = subsidy_level * ed * cfg.dt
         self.subsidy = max(self.subsidy + subsidy_cost_total / _SUBSIDY_QUEUE_SCALE
-                           - _SUBSIDY_QUEUE_EPS, 0.0)
+                           - _SUBSIDY_QUEUE_EPS * cfg.dt, 0.0)
         inflex_gb = max(float(bs + hp.sum() - pv - wt), 0.0)
         _gn = max(float(cfg.grid_queue_norm), 1.0)
-        self.grid = max(self.grid + inflex_gb / _gn - max(bs, _GRID_QUEUE_BASE_FLOOR) / _gn, 0.0)
-        self.peak = max(self.peak + max(inflex_gb - cfg.grid_peak_ref, 0) - cfg.peak_queue_eps, 0.0)
+        self.grid = max(self.grid + inflex_gb * cfg.dt / _gn - max(bs, _GRID_QUEUE_BASE_FLOOR) * cfg.dt / _gn, 0.0)
+        self.peak = max(self.peak + max(inflex_gb - cfg.grid_peak_ref, 0) * cfg.dt - cfg.peak_queue_eps * cfg.dt, 0.0)
         env.peak_grid = max(env.peak_grid, gb)
 
         # ==================== ⑥ EV 离站服务统计 ====================

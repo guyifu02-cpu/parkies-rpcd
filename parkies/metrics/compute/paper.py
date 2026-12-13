@@ -115,7 +115,7 @@ def compute_paper_metrics(
     queue_final = queues["queue_final"]
 
     # HVAC 电-碳响应诊断：低碳充/高碳放比例与综合评分
-    hvac_carbon = _hvac_carbon_response(traj, base, dt)
+    hvac_carbon = _hvac_carbon_response(traj, base)
     hvac_low_carbon_charge_kwh = hvac_carbon["hvac_low_carbon_charge_kwh"]
     hvac_high_carbon_release_kwh = hvac_carbon["hvac_high_carbon_release_kwh"]
     hvac_low_carbon_charge_ratio = hvac_carbon["hvac_low_carbon_charge_ratio"]
@@ -168,11 +168,11 @@ def compute_paper_metrics(
         RampAbsSum=_num(base, "grid_ramp_abs_sum", default=0.0),
         RampMax=_num(base, "grid_ramp_max", default=0.0),
         # HVAC-GES
-        ComfortViolation=_num(base, "comfort_violation", "cv", default=_sum_traj(traj, "comfort_violation", "CV", dt=1.0)),
+        ComfortViolation=_num(base, "comfort_violation", "cv", default=_sum_traj(traj, "comfort_violation", "CV", dt=dt)),
         ComfortViolationHours=_num(base, "comfort_violation_hours", default=0.0),
         HVACEnergy=_num(base, "hvac_energy", default=_sum_traj(traj, "hvac_total", "HVAC", dt=dt)),
-        HVACVirtualCharge=_num(base, "hvac_virtual_charge", default=_sum_traj(traj, "hvac_virtual_charge", "HVACvch", dt=dt)),
-        HVACVirtualDischarge=_num(base, "hvac_virtual_discharge", default=_sum_traj(traj, "hvac_virtual_discharge", "HVACvdis", dt=dt)),
+        HVACVirtualCharge=_num(base, "hvac_virtual_charge", default=_sum_traj(traj, "hvac_virtual_charge", "HVACvch", dt=1.0)),
+        HVACVirtualDischarge=_num(base, "hvac_virtual_discharge", default=_sum_traj(traj, "hvac_virtual_discharge", "HVACvdis", dt=1.0)),
         HVACVirtualThroughput=_num(base, "hvac_virtual_throughput", default=0.0),
         HVAC_ESOC_Mean=_num(base, "hvac_esoc_mean", default=_finite_mean([_num(d, "ESOCm") for d in traj])),
         HVAC_ESOC_Std=_num(base, "hvac_esoc_std", default=_finite_mean([_num(d, "ESOCstd") for d in traj])),
@@ -422,8 +422,7 @@ def _queue_stats(traj: Sequence[Mapping[str, Any]], base: Mapping[str, Any]) -> 
     }
 
 
-def _hvac_carbon_response(traj: Sequence[Mapping[str, Any]], base: Mapping[str, Any],
-                          dt: float) -> Dict[str, Any]:
+def _hvac_carbon_response(traj: Sequence[Mapping[str, Any]], base: Mapping[str, Any]) -> Dict[str, Any]:
     """HVAC 电-碳响应诊断量：低碳时段充/高碳时段放的比例与综合评分。
 
     来自 :func:`compute_paper_metrics` 原实现里的 HVAC 电-碳响应段。
@@ -438,15 +437,15 @@ def _hvac_carbon_response(traj: Sequence[Mapping[str, Any]], base: Mapping[str, 
     _mu_low = float(np.mean(_mu_low_clean)) if _mu_low_clean else (float(np.quantile(_mu_vals, 0.35)) if _mu_vals else 0.5)
     _mu_high = float(np.mean(_mu_high_clean)) if _mu_high_clean else (float(np.quantile(_mu_vals, 0.70)) if _mu_vals else 0.6)
     hvac_low_carbon_charge_kwh = float(sum(
-        _num(d, "hvac_virtual_charge") * dt
+        _num(d, "hvac_virtual_charge")
         for d in traj if _num(d, "mu_grid") <= _mu_low
     ))
     hvac_high_carbon_release_kwh = float(sum(
-        _num(d, "hvac_virtual_discharge") * dt
+        _num(d, "hvac_virtual_discharge")
         for d in traj if _num(d, "mu_grid") >= _mu_high
     ))
-    hvac_virtual_charge_total = _num(base, "hvac_virtual_charge", default=_sum_traj(traj, "hvac_virtual_charge", "HVACvch", dt=dt))
-    hvac_virtual_discharge_total = _num(base, "hvac_virtual_discharge", default=_sum_traj(traj, "hvac_virtual_discharge", "HVACvdis", dt=dt))
+    hvac_virtual_charge_total = _num(base, "hvac_virtual_charge", default=_sum_traj(traj, "hvac_virtual_charge", "HVACvch", dt=1.0))
+    hvac_virtual_discharge_total = _num(base, "hvac_virtual_discharge", default=_sum_traj(traj, "hvac_virtual_discharge", "HVACvdis", dt=1.0))
     hvac_low_carbon_charge_ratio = float(hvac_low_carbon_charge_kwh / max(hvac_virtual_charge_total, 1e-9))
     hvac_high_carbon_release_ratio = float(hvac_high_carbon_release_kwh / max(hvac_virtual_discharge_total, 1e-9))
     hvac_carbon_response_score = float(0.5 * hvac_low_carbon_charge_ratio + 0.5 * hvac_high_carbon_release_ratio)

@@ -224,7 +224,7 @@ def _execute(
     ctx.env.hvac_carbon_shift_cum += res.hvac_ges_metrics.carbon_shift
 
     costs.coord_trim_pen = (
-        float(ctx.cfg.coord_trim_penalty_w)
+        float(ctx.cfg.coord_trim_penalty_w) * ctx.cfg.dt
         * (
             (
                 abs(float(np.sum(res.hp)) - request.hvac)
@@ -304,7 +304,7 @@ def _update_recovery_debt(ctx: StepContext, res: ResourceState):
         try:
             if not hasattr(ctx.env, "ev_v2g_recovery_debt") or len(ctx.env.ev_v2g_recovery_debt) != ctx.env.ev.n_types:
                 ctx.env.ev_v2g_recovery_debt = [0.0] * ctx.env.ev.n_types
-            decay = float(ctx.cfg.ev_v2g_recovery_debt_decay)
+            decay = float(ctx.cfg.ev_v2g_recovery_debt_decay) ** ctx.cfg.dt
             cap_frac = float(ctx.cfg.ev_v2g_recovery_debt_cap_frac)
             for ev_index in range(ctx.env.ev.n_types):
                 _cap = ctx.env.ev.cap_by_type[ev_index]

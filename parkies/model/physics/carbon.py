@@ -109,7 +109,7 @@ class CarbonLoadController:
                    grid_buy: float, emission: float) -> float:
         cfg = self.cfg
         if hasattr(cfg, "carbon_hourly_quota"):
-            return float(getattr(cfg, "carbon_hourly_quota"))
+            return float(getattr(cfg, "carbon_hourly_quota")) * cfg.dt
         if hasattr(cfg, "carbon_daily_quota"):
             # Settlement quota must sum to the daily quota.  The adaptive
             # remaining-budget value is used only for Q_C below.
@@ -132,11 +132,11 @@ class CarbonLoadController:
             remaining_budget = daily - cum_before
             remaining_steps = max(int(cfg.horizon) - int(t), 1)
             q = remaining_budget / remaining_steps
-            return float(max(float(cfg.carbon_quota_min_step), q))
+            return float(max(float(cfg.carbon_quota_min_step) * cfg.dt, q))
         return float(settlement_quota)
 
     def queue_next(self, q_prev: float, emission: float, quota: float) -> float:
-        decay = float(self.cfg.carbon_queue_decay)
+        decay = float(self.cfg.carbon_queue_decay) ** self.cfg.dt
         return max(0.0, decay * float(q_prev) + float(emission) - float(quota))
 
     def drift_term(self, q: float, emission: float, quota: float) -> float:

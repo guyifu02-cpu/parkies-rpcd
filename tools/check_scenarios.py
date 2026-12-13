@@ -12,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from experiments import EXPERIMENTS, _merge
+from experiments import EXPERIMENTS, _merge, _experiment_base, time_overrides
 from main import _parse
 from parkies.framework.grid import Case
 from parkies.framework.policies import apply_action_experiment_constraints
@@ -87,6 +87,7 @@ def _compare(reference, actual):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=2024)
+    parser.add_argument("--step-minutes", type=int, choices=[15, 60], default=60)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--write-trace", type=Path, help="保存逐步摘要，含 14 组边界用例")
     group.add_argument("--verify-trace", type=Path, help="与另一版本生成的逐步摘要严格比较")
@@ -94,11 +95,11 @@ def main():
     seed = options.seed
     capture = bool(options.write_trace or options.verify_trace)
     traces = {}
-    args = _parse([])
+    args = _parse(["--step-minutes", str(options.step_minutes)])
     total = 0
     for name, exp in EXPERIMENTS.items():
         cases = exp.resolve_cases(args)
-        base = exp.base(args)
+        base = _experiment_base(exp, args)
         for index, case in enumerate(cases):
             try:
                 steps = check_case(case, base, seed, capture=capture)
@@ -112,7 +113,7 @@ def main():
 
     if capture:
         for case in _boundaries():
-            traces[case.label] = check_case(case, {}, seed, capture=True)
+            traces[case.label] = check_case(case, time_overrides(args.step_minutes), seed, capture=True)
         if options.write_trace:
             options.write_trace.write_text(json.dumps(traces, ensure_ascii=False), encoding="utf-8")
         else:

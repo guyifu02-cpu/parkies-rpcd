@@ -91,7 +91,7 @@ def _phase_1(
     """阶段 1 计算空调基线、RPCD 信号和资源包络。"""
     _tmin, _tmax = _hvac.comfort_bounds(ctx.env, ctx.t)
     res.hvac_enabled, res.comfort_on, res.hvac_min = _hvac.operating_schedule(
-        ctx.cfg.hvac, ctx.t, ctx.data["work"][ctx.t], ctx.data["tout"][ctx.t],
+        ctx.cfg.hvac, ctx.t * ctx.cfg.dt, ctx.data["work"][ctx.t], ctx.data["tout"][ctx.t],
         ctx.cfg.thermal_chi, _tmin, _tmax)
     res.hvac_neutral_start_used = False
     # ---- 3. 聚合资源动作：中性基线与虚拟储能充放 ----
@@ -204,9 +204,9 @@ def _phase_5(ctx: StepContext, res: ResourceState) -> None:
 
     """
 
-    pred = _hvac.free_temperature(ctx.cfg.building, ctx.env.temp,
+    pred = _hvac.free_temperature(ctx.env.step_building, ctx.env.temp,
                                   ctx.data["tout"][ctx.t], ctx.data["internal"][:, ctx.t])
-    ctx.env.temp = pred + ctx.cfg.thermal_chi * ctx.cfg.hvac_b * res.hp
+    ctx.env.temp = pred + ctx.cfg.thermal_chi * ctx.env.step_hvac.hvac_b * res.hp
     res.Tmin0, res.Tmax0 = _hvac.comfort_bounds(ctx.env, ctx.t)
     res.gta_phase, Tmin, Tmax = _hvac.adjusted_comfort_band(
         ctx.cfg.hvac, ctx.cfg.thermal_chi < 0, ctx.price, res.Tmin0, res.Tmax0)
@@ -337,7 +337,7 @@ def _phase_9(ctx: StepContext, res: ResourceState, costs: RewardState) -> None:
     res.ren_absorb_flex = min(ren_surplus_after_load, res.bc + res.ec)
     res.ren_absorb = max(0.0, min(res.ec + res.bc, res.p_ren_surplus)) if res.p_ren_surplus > 0 else 0.0
     res.renewable_utilization = res.ren_used_total / max(res.ren_available, 1e-6)
-    costs.curtail_cost_raw = float(ctx.cfg.renewable_curtail_penalty) * res.ren_curtail
+    costs.curtail_cost_raw = float(ctx.cfg.renewable_curtail_penalty) * res.ren_curtail * ctx.cfg.dt
     costs.curtail_obj = costs.curtail_cost_raw / max(float(ctx.cfg.renewable_curtail_scale), 1.0)
 
 def _phase_10(

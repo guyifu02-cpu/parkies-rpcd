@@ -137,7 +137,7 @@ class GeneralizedStorageEnvelope:
             # Anticipatory deadline pressure.  Units are kWh: warn band is the
             # larger of a capacity fraction and several future charge slots.
             warn_e = max(float(cfg.ev_soft_pressure_warn_frac) * cap[i],
-                         float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch) * float(cfg.dt))
+                         float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch))
             soft_pressure[i] = float(np.clip((warn_e - laxity[i]) / max(warn_e, 1e-6), 0.0, 1.0))
             service[i] = max(0.0, float(st.service_deficit))
             deadline[i] = max(0.0, float(st.deadline_deficit))
@@ -417,7 +417,7 @@ class GeneralizedStorageMetrics:
         cfg = env.cfg
         tt = int(max(0, min(int(t), int(cfg.horizon) - 1)))
         work = bool(env.data["work"][tt] > 0.5)
-        prework = (6 <= tt < 8)
+        prework = (6 <= tt * cfg.dt < 8)
         if prework:
             base = float(cfg.hvac_esoc_target_prework)
         elif work:

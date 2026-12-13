@@ -32,7 +32,7 @@ FAMILIES: Dict[str, List[str]] = {
         'exp_price_shift_hours',
         'exp_stress_level',
         'exp_price_scale',
-        'ev_mileage_sigma',
+        'ev_mobility_profile', 'ev_mileage_sigma',
         'hvac_pref_sigma',
         'behavior_seed',
         'baseline_keep_long_term_projector',

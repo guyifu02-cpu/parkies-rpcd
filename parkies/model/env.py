@@ -3,6 +3,7 @@ from parkies.model import phases
 from parkies.model.physics.devices import make_profiles
 from parkies.model.physics.devices import WindTurbine, CarbonModel, HeterogeneousEVFleet
 from parkies.model.resources.ev import EVController
+from parkies.model.resources.mobility import mobility_profiles
 from parkies.model.physics.carbon import CarbonLoadController
 from parkies.model.physics.envelope import GeneralizedStorageMetrics
 from parkies.model.physics.envelope import GeneralizedStorageEnvelope
@@ -24,7 +25,10 @@ class ParkIESEnv:
 
         """
         # ---- 1. 保存配置 ----
+        if cfg.horizon * cfg.dt != 24:
+            raise ValueError("Campus day requires horizon * dt == 24")
         self.cfg = cfg
+        self.step_building, self.step_hvac = _hvac_res.thermal_parameters(cfg.building, cfg.hvac, cfg.dt)
         # ---- 扩展：用户热舒适偏好随机化（opt-in；默认关闭） ----
         # 不同用户/楼栋的舒适区间存在个性化差异：对上下限做小幅正态扰动。
         # 依据专家意见：原模型假设舒适区间固定，未刻画用户偏好的随机性。
@@ -67,7 +71,7 @@ class ParkIESEnv:
         self.gsaom = UnifiedGSAOM(self)
         T = cfg.horizon
         rng = np.random.default_rng(cfg.scenario_seed if cfg.scenario_seed is not None else cfg.seed)
-        ws = rng.weibull(2.0, size=T) * 6.8
+        ws = np.repeat(rng.weibull(2.0, size=24) * 6.8, round(1 / cfg.dt))
         self.wt_power = np.array([self.wt.power(v) for v in ws])
         scen = str(cfg.scenario_name).lower()
         if "high_renewable" in scen or "high_res" in scen:
@@ -76,7 +80,7 @@ class ParkIESEnv:
             self.wt_power = self.wt_power * 0.60
         self.wt_power = np.clip(self.wt_power, 0.0, max(float(cfg.wt_rated), 1.0))
         self.mu_grid_profile = self._make_external_mu_profile(T)
-        self.ev_avail, self.ev_drive_by_type = _ev_res.mobility_profiles(cfg, self.ev)
+        self.ev_avail, self.ev_drive_by_type = mobility_profiles(cfg, self.ev)
         self.ev_drive = self.ev_drive_by_type.sum(axis=0)
         from sklearn.cluster import KMeans
         self.use_clusters = hasattr(cfg,"n_clusters") and 0 < cfg.n_clusters < cfg.n_buildings
@@ -96,7 +100,7 @@ class ParkIESEnv:
         with local PV/WT, avoiding double carbon-counting.
         """
         cfg = self.cfg
-        h = np.arange(T)
+        h = np.arange(T) // round(1 / cfg.dt)
         base = float(cfg.external_mu_base)
         mu = np.full(T, base, dtype=float)
         # midday cleaner grid, evening and morning higher-carbon system.
@@ -186,7 +190,7 @@ class ParkIESEnv:
 
     def _grid_import_cap(self, t: int) -> float:
         cap = float(self.cfg.grid_contract_cap)
-        if t >= 21:
+        if t * self.cfg.dt >= 21:
             cap = min(cap, float(self.cfg.late_window_grid_cap))
         return float(cap)
 
@@ -262,8 +266,8 @@ class ParkIESEnv:
             ct[i] = self.temp[m].mean() if m.sum() > 0 else self.temp[i % len(self.temp)]
         _mu_state = self._grid_mu(t, d["pv"][t], self.wt_power[t], d["base"][:, t].sum() + 1)
         arr = [
-            np.sin(2 * np.pi * self.t / 24),
-            np.cos(2 * np.pi * self.t / 24),
+            np.sin(2 * np.pi * self.t / cfg.horizon),
+            np.cos(2 * np.pi * self.t / cfg.horizon),
             d["price"][t] / 1.2,
             d["pv"][t] / 300,
             self.wt_power[t] / max(self.wt.rated, 1),
@@ -309,7 +313,7 @@ class ParkIESEnv:
             ct[i] = self.temp[m].mean() if m.sum()>0 else self.temp[i%len(self.temp)]
         _mu_state = self._grid_mu(t, d["pv"][t], self.wt_power[t], d["base"][:, t].sum()+1)
         # ---- 2. 时间编码与外部信号 ----
-        arr = [np.sin(2*np.pi*self.t/24), np.cos(2*np.pi*self.t/24),
+        arr = [np.sin(2*np.pi*self.t/cfg.horizon), np.cos(2*np.pi*self.t/cfg.horizon),
                d["price"][t]/1.2, d["pv"][t]/300, self.wt_power[t]/max(self.wt.rated,1),
                (d["tout"][t]-25)/10, d["base"][:,t].sum()/250,
                _mu_state/0.8]

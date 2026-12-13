@@ -2,11 +2,13 @@
 """实验框架：检查点保存/加载与可行性优先的验证评分。"""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from parkies.core.diagnostics import note_failure
 from parkies.framework.evaluate import compute_metrics, rollout_agent
 from parkies.framework.io import _metric_value
 from parkies.framework.setup import make_env
@@ -178,3 +180,93 @@ def final_same_seed_metrics(agent: Any, seed: int, lyapunov_enabled: bool,
                         ly_safety_layer=ly_safety_layer, overrides=cfg_overrides)
     return compute_metrics(rollout_agent(env, agent), cfg, env)
 
+
+
+_PROTOCOLS = {
+    "validation_3seed": "feasibility_first_3seed",
+    "same_seed": "same_seed_feasibility_first",
+    "same_seed_then_validation": "same_seed_feasibility_first_plus_3seed_tiebreak",
+}
+
+
+@dataclass
+class _Best:
+    path: Path
+    score: float = float("inf")
+    metrics: dict | None = None
+    saved_path: str = ""
+
+    def consider(self, agent, score, metrics, save):
+        if score < self.score:
+            self.score, self.metrics = score, dict(metrics)
+            if save:
+                save_checkpoint(agent, self.path, metrics["CheckpointEpisode"], metrics)
+                self.saved_path = str(self.path)
+
+    def reported_score(self):
+        return round(float(self.score), 6) if np.isfinite(self.score) else 0.
+
+
+def _select(mode, validation, val_score, same, same_score):
+    """仅对第三种协议加验证分平局项，保留同种子可行性优先级。"""
+    source, score = (validation, val_score) if mode == "validation_3seed" else (same, same_score)
+    if mode == "same_seed_then_validation":
+        score += 1.e-6 * val_score
+    return dict(source, SelectionScore=float(score), SameSeedCheckpointScore=float(same_score),
+                ValidationCheckpointScore=float(val_score), CheckpointSelectionMode=mode,
+                ValCheckpointOverallFeasible=float(validation["CheckpointOverallFeasible"]),
+                ValCheckpointViolationFOM=float(validation["CheckpointViolationFOM"]),
+                ValNetCost=_metric_value(validation, "NetCost", default=0.),
+                ValCO2=_metric_value(validation, "CO2", default=0.),
+                ValCarbonExcess=_metric_value(validation, "CarbonExcess", default=0.))
+
+
+class CheckpointSelection:
+    """独立追踪验证集、同种子和所选协议的最优策略。只加载本次写出的文件。"""
+
+    def __init__(self, out_dir, label, method, seed, mode, save):
+        self.mode = (mode or "validation_3seed").lower().strip()
+        if self.mode not in _PROTOCOLS:
+            raise ValueError(f"Unknown checkpoint_selection_mode={mode!r}")
+        self.save = save
+        directory = Path(out_dir) / "checkpoints"
+        name = label if label == method else f"{label}_{method}"
+        suffix = f"{name}_s{seed}.pth"
+        self.same = _Best(directory / f"best_same_seed_{suffix}")
+        self.validation = _Best(directory / f"best_validation_{suffix}")
+        self.best = _Best(directory / f"best_{suffix}")
+        self.last_path = directory / f"last_{suffix}"
+        self.last_saved = ""
+        self.last = None
+
+    def consider(self, agent, episode, validation, per_seed, same):
+        validation = dict(validation, CheckpointEpisode=episode)
+        same = dict(same, **checkpoint_feasibility_metrics(same), CheckpointEpisode=episode)
+        val_score = score_of(validation, per_seed=per_seed)
+        same_score = feasibility_first_checkpoint_score(same)
+        if self.save:
+            self.same.consider(agent, same_score, dict(same, CheckpointSelectionMode="same_seed"), True)
+            self.validation.consider(agent, val_score, dict(validation, CheckpointSelectionMode="validation_3seed"), True)
+        selected = _select(self.mode, validation, val_score, same, same_score)
+        self.best.consider(agent, selected["SelectionScore"], selected, self.save)
+        self.last = selected
+        return selected, _PROTOCOLS[self.mode]
+
+    def finish(self, agent):
+        if self.save and self.last is not None:
+            try:
+                save_checkpoint(agent, self.last_path, self.last["CheckpointEpisode"],
+                                dict(self.last, CheckpointSelectionMode="last"))
+                self.last_saved = str(self.last_path)
+            except Exception:
+                note_failure(None, "save_last_checkpoint")
+            if self.best.saved_path:
+                load_checkpoint(agent, self.best.path)
+
+    def summary(self, log_path):
+        return dict(BestValidationScore=self.best.reported_score(), CheckpointSelectionMode=self.mode,
+                    BestSameSeedCheckpointScore=self.same.reported_score(),
+                    BestValidationOnlyCheckpointScore=self.validation.reported_score(),
+                    BestSameSeedCheckpointPath=self.same.saved_path,
+                    BestValidationCheckpointPath=self.validation.saved_path,
+                    LastCheckpointPath=self.last_saved, TrainEpisodeLogPath=str(log_path))

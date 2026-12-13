@@ -49,7 +49,13 @@
 
 ## 调度与实验协议
 
-本仓库第四章的默认实验每天执行 24 步，每小时根据最新状态决策一次。第三章的 15 分钟日内滚动求解器采用不同的时段和预测窗口。两章对比、A3 场景重复问题与复现实验见 [模块化与时间尺度](docs/模块化与时间尺度.md)。
+第四章默认每小时决策一次，每天 24 步。日内实验使用 `--step-minutes 15`，每天 96 步，市场前瞻最多 4 小时。基础输入由小时场景展开，尚未接入第三章的日前计划。日内结果单独保存到 `runs/intraday_15min/`。A3 的实际停留时长与行程能耗见输出的 `A3_mobility.csv`。
+
+    python main.py smoke --step-minutes 15
+    python main.py run A3 --step-minutes 15 --episodes 25 --seeds 2024 --out runs
+    python tools/check_scenarios.py --step-minutes 15
+
+[调度、训练与实验验证](docs/模块化与时间尺度.md) 包括两章对照、A3 修订、训练入口和固定预算基线的复现命令。
 
 启用 EV 时，RPCD-LyDDPG 的六维动作依次表示 HVAC 蓄能与释放、BES 充放电、EV 弹性充电与 V2G 预算。关闭 EV 后保留前四维。普通 DRL 基线使用直接物理动作。以 `cfg.action_dim` 为准，`env.step` 要求一维有限向量，并把数值裁剪至 [-1, 1]。
 

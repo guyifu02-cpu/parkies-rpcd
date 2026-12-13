@@ -97,11 +97,12 @@ class EVConfig:
     ev_enabled: bool = False
     include_subsidy_action: bool = False
     ev_deadline_recoverability_guard: bool = True
+    ev_mobility_profile: str = "auto"  # A3 显式指定连接时段和出行能耗协议
     ev_stochastic: bool = False      # 是否启用 EV 到达/SOC 随机化
     ev_arrival_sigma: float = 1.5    # 班次到达/离开时刻抖动（小时，标准差）
     ev_soc_sigma: float = 0.08       # 初始 SOC 相对扰动（标准差）
     ev_no_trip_prob: float = 0.10    # 当日不出车概率
-    ev_early_return_prob: float = 0.20  # 末次返场提前一个时段概率
+    ev_early_return_prob: float = 0.20  # 末次返场提前一小时概率
     ev_carbon_quota_rate: float = 1.0
     ev_types: tuple = (
         ("private", 120, 50, 7, 5, 0.7, 0.80, 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),

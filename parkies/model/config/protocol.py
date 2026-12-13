@@ -4,9 +4,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
+def queue_coefficients(decay, dt):
+    """把小时递推 q' = decay*q + arrival 转为等效的恒定输入子步。"""
+    if dt == 1:
+        return float(decay), 1.0
+    step_decay = float(decay) ** dt
+    return step_decay, dt if decay == 1 else (1 - step_decay) / (1 - decay)
+
+
 @dataclass(slots=True)
 class ExperimentConfig:
     """时域、种子、消融和对照协议。"""
+
+    def forecast_stop(self, t: int) -> int:
+        """日内窗口含当前时段，返回切片右端点。小时基线保留原有信息范围。"""
+        return self.horizon if self.dt == 1.0 else min(t + round(4 / self.dt), self.horizon)
 
     horizon: int = 24
     dt: float = 1.0

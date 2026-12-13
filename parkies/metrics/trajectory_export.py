@@ -108,13 +108,13 @@ def summarize_trajectory(traj: Sequence[Mapping[str, Any]], cfg: Any = None, env
     curtail_cost = ssum(traj, "curtail_cost")
     v2g_credit = ssum(traj, "r_ev_carbon")
 
-    ren_avail = ssum(traj, "ren_available")
-    ren_used = ssum(traj, "ren_used_total")
-    curtail = ssum(traj, "ren_curtail")
+    ren_avail = ssum(traj, "ren_available") * dt
+    ren_used = ssum(traj, "ren_used_total") * dt
+    curtail = ssum(traj, "ren_curtail") * dt
     renewable_utilization = float(ren_used / max(ren_avail, 1e-9))
     curtailment_rate = float(curtail / max(ren_avail, 1e-9))
 
-    cv = ssum(traj, "comfort_violation")
+    cv = ssum(traj, "comfort_violation") * dt
     ev_term = fval(last(traj, "ev_terminal_violation", 0.0))
     bes_dev = fval(last(traj, "bes_deviation", 0.0))
     co2 = fval(last(traj, "cum_emission", 0.0))
@@ -218,9 +218,9 @@ def summarize_trajectory(traj: Sequence[Mapping[str, Any]], cfg: Any = None, env
         peak=peak, grid_peak=peak, grid_valley=valley, grid_mean=mean_grid,
         grid_std=float(np.std(grid)), grid_peak_valley=float(peak_valley), grid_energy=grid_energy,
         grid_load_factor=float(mean_grid / max(peak, 1e-9)),
-        peak_hour=float(int(np.argmax(grid))),
+        peak_hour=float(np.argmax(grid) * dt),
         # Constraint/service
-        cv=float(cv), comfort_violation=float(cv), comfort_violation_hours=float(sum(1 for d in traj if fval(d.get("comfort_violation", 0.0)) > 1e-8)),
+        cv=float(cv), comfort_violation=float(cv), comfort_violation_hours=float(sum(1 for d in traj if fval(d.get("comfort_violation", 0.0)) > 1e-8)) * dt,
         ev_term=float(ev_term), ev_terminal_violation=float(ev_term),
         ev_departure_gap_sum=ssum(traj, "ev_departure_gap_current"),
         ev_departure_gap_max=smax(traj, "ev_departure_gap_current"),
@@ -294,7 +294,7 @@ def summarize_trajectory(traj: Sequence[Mapping[str, Any]], cfg: Any = None, env
     out.update(q_ev); out.update(q_hvac); out.update(q_carbon); out.update(q_bes)
     # Store mode counts as numeric mode_<name> entries for CSV friendliness.
     for mode, count in _carbon_mode_counts(traj).items():
-        out[f"mode_{mode}_hours"] = float(count)
+        out[f"mode_{mode}_hours"] = float(count) * dt
     return out
 
 
@@ -322,7 +322,7 @@ def trajectory_rows(traj: Sequence[Mapping[str, Any]], cfg: Any = None) -> List[
         qhvac = parse_floats(d.get("q_hvac"))
         action = parse_floats(d.get("action"))
         row: Dict[str, Any] = dict(
-            Hour=int(d.get("t", k)),
+            Hour=int(d.get("t", k)) * dt,
             Price=fval(d.get("price", 0.0)), EcPrice=fval(d.get("ec_price", 0.0)),
             PV=pv, WT=wt, Renewable=pv+wt, BaseLoad=base, HVAC=hvac,
             TotalLoadBeforeDischarge=base+hvac+bes_ch+ev_ch,

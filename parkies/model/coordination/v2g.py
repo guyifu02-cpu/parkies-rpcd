@@ -11,7 +11,7 @@ from parkies.model.config import CampusConfig
 from .signals import CoordSignals
 
 
-def _lookahead(t: int, horizon: int, width: int) -> slice:
+def _lookahead(t: int, horizon: int, width: float) -> slice:
     # 保留原终点约定：最后一步仍以本步为价格参照。
     return slice(min(t + 1, horizon - 1), min(t + 1 + max(1, int(width)), horizon))
 
@@ -20,7 +20,9 @@ def future_opportunity(cfg, t, prices, emissions):
     """价格与碳强度的联合前瞻，是否启用由使用该信号的策略决定。"""
     if not prices.size:
         return 0.0
-    window = _lookahead(t, cfg.horizon, cfg.ev_v2g_lookahead_window)
+    stop = cfg.experiment.forecast_stop(t)
+    prices = prices[:stop]
+    window = _lookahead(t, stop, cfg.ev_v2g_lookahead_window / cfg.dt)
     pl = float(np.quantile(prices, 0.35))
     ph = float(np.quantile(prices, 0.75))
     pscore = np.clip((prices[window] - pl) / max(ph - pl, 1e-6), 0.0, 1.0)
@@ -63,7 +65,7 @@ class Market:
         cfg = self.cfg
         if not cfg.conservative_profit_v2g_enabled:
             return 0.0
-        window = _lookahead(self.t, cfg.horizon, cfg.v2g_profit_lookahead_window)
+        window = _lookahead(self.t, cfg.experiment.forecast_stop(self.t), cfg.v2g_profit_lookahead_window / cfg.dt)
         values = [self.effective_price(j) for j in range(window.start, window.stop)]
         q = float(cfg.v2g_profit_future_quantile)
         if not values or not 0 <= q <= 1:

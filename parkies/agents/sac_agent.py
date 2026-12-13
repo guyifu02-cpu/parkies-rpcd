@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Dict
 
 import numpy as np
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch.distributions import Normal
 
 from parkies.agents.base import AgentBase
-from parkies.agents.networks import Critic as QNet
 from parkies.agents.registry import register
-from parkies.agents.replay import ReplayBuffer
+from parkies.agents.optimization import optimize, train_twins, training_options, twin_critics
 
 
 @dataclass
@@ -28,26 +26,14 @@ class SACConfig:
     buffer_size: int = 100000
     hidden: int = 128
     init_alpha: float = 0.20
-    target_entropy: float = None
+    target_entropy: float | None = None
     log_std_min: float = -5.0
     log_std_max: float = 2.0
     device: str = "cpu"
 
     @classmethod
     def from_cfg(cls, cfg) -> "SACConfig":
-        """从 CampusConfig 构造（原先散在 train.build_agent 里）。"""
-        sc = cls(
-            hidden=128,
-            batch_size=int(getattr(cfg, "exp_batch_size", 128)),
-        )
-        if hasattr(cfg, "exp_learning_rate"):
-            lr = float(getattr(cfg, "exp_learning_rate"))
-            sc.policy_lr = lr
-            sc.q_lr = lr
-            sc.alpha_lr = lr
-        if hasattr(cfg, "exp_gamma"):
-            sc.gamma = float(getattr(cfg, "exp_gamma"))
-        return sc
+        return cls(**training_options(cfg, cls, sac=True))
 
 
 class GaussianPolicy(nn.Module):
@@ -81,31 +67,22 @@ class GaussianPolicy(nn.Module):
 
 
 class SACAgent(AgentBase):
-    """SAC baseline sharing the experiment interface used by exp_common_final.py."""
+    """熵正则随机策略，温度与两个 Q 网络独立更新。"""
+    network_names = ("policy", "q1", "q2", "q1_target", "q2_target")
+
     def __init__(self, state_dim: int, action_dim: int, cfg: SACConfig):
-        self.cfg = cfg
-        self.device = torch.device(cfg.device)
+        super().__init__(action_dim, cfg)
         self.policy = GaussianPolicy(state_dim, action_dim, cfg.hidden, cfg.log_std_min, cfg.log_std_max).to(self.device)
-        self.q1 = QNet(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.q2 = QNet(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.q1_target = QNet(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.q2_target = QNet(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.q1_target.load_state_dict(self.q1.state_dict())
-        self.q2_target.load_state_dict(self.q2.state_dict())
         self.opt_policy = torch.optim.Adam(self.policy.parameters(), lr=cfg.policy_lr)
-        self.opt_q1 = torch.optim.Adam(self.q1.parameters(), lr=cfg.q_lr)
-        self.opt_q2 = torch.optim.Adam(self.q2.parameters(), lr=cfg.q_lr)
+        self.q1, self.q2, self.q1_target, self.q2_target, self.opt_q1, self.opt_q2 = twin_critics(
+            state_dim, action_dim, cfg.hidden, self.device, cfg.q_lr)
         self.log_alpha = torch.tensor(np.log(cfg.init_alpha), dtype=torch.float32, device=self.device, requires_grad=True)
         self.opt_alpha = torch.optim.Adam([self.log_alpha], lr=cfg.alpha_lr)
         self.target_entropy = float(-action_dim if cfg.target_entropy is None else cfg.target_entropy)
-        self.buf = ReplayBuffer(cfg.buffer_size)
-        self.action_dim = action_dim
 
     @property
     def alpha(self):
         return self.log_alpha.exp()
-
-
 
     def _act(self, state: np.ndarray, explore: bool) -> np.ndarray:
         with torch.no_grad():
@@ -119,64 +96,33 @@ class SACAgent(AgentBase):
         return None
 
     def _update(self) -> Dict[str, float]:
-        s, a, r, ns, d = self.buf.sample(self.cfg.batch_size, meta=False)
-        s = torch.tensor(s, dtype=torch.float32, device=self.device)
-        a = torch.tensor(a, dtype=torch.float32, device=self.device)
-        r = torch.tensor(r, dtype=torch.float32, device=self.device)
-        ns = torch.tensor(ns, dtype=torch.float32, device=self.device)
-        d = torch.tensor(d, dtype=torch.float32, device=self.device)
-
+        batch, _ = self._sample()
         with torch.no_grad():
+            ns = batch.next_states
             na, nlogp, _ = self.policy.sample(ns)
-            tq1 = self.q1_target(ns, na)
-            tq2 = self.q2_target(ns, na)
-            target_q = r + self.cfg.gamma * (1.0 - d) * (torch.min(tq1, tq2) - self.alpha.detach() * nlogp)
+            value = torch.min(self.q1_target(ns, na), self.q2_target(ns, na))
+            target = batch.target(self.cfg.gamma, value - self.alpha.detach() * nlogp)
+        q1, q2 = train_twins(batch, target, self.q1, self.q2, self.opt_q1, self.opt_q2)
 
-        q1 = self.q1(s, a)
-        q2 = self.q2(s, a)
-        loss_q1 = F.mse_loss(q1, target_q)
-        loss_q2 = F.mse_loss(q2, target_q)
-        self.opt_q1.zero_grad(); loss_q1.backward(); nn.utils.clip_grad_norm_(self.q1.parameters(), 5.0); self.opt_q1.step()
-        self.opt_q2.zero_grad(); loss_q2.backward(); nn.utils.clip_grad_norm_(self.q2.parameters(), 5.0); self.opt_q2.step()
-
+        s = batch.states
         pa, logp, _ = self.policy.sample(s)
         q_pi = torch.min(self.q1(s, pa), self.q2(s, pa))
         loss_policy = (self.alpha.detach() * logp - q_pi).mean()
-        self.opt_policy.zero_grad(); loss_policy.backward(); nn.utils.clip_grad_norm_(self.policy.parameters(), 5.0); self.opt_policy.step()
-
+        optimize(self.opt_policy, loss_policy, self.policy)
         loss_alpha = -(self.log_alpha * (logp + self.target_entropy).detach()).mean()
-        self.opt_alpha.zero_grad(); loss_alpha.backward(); self.opt_alpha.step()
-
+        optimize(self.opt_alpha, loss_alpha)
         self.soft_update(self.q1_target, self.q1)
         self.soft_update(self.q2_target, self.q2)
-        return {
-            "loss_q1": float(loss_q1.detach().cpu()),
-            "loss_q2": float(loss_q2.detach().cpu()),
-            "loss_policy": float(loss_policy.detach().cpu()),
-            "alpha": float(self.alpha.detach().cpu()),
-        }
+        return dict(loss_q1=q1, loss_q2=q2, loss_policy=loss_policy.item(), alpha=self.alpha.item())
 
-    def _state_dict(self) -> Dict[str, Any]:
-        return {
-            "log_alpha": self.log_alpha.detach().clone(),
-            "policy": self.policy.state_dict(),
-            "q1": self.q1.state_dict(),
-            "q2": self.q2.state_dict(),
-            "q1_target": self.q1_target.state_dict(),
-            "q2_target": self.q2_target.state_dict(),
-        }
+    def _state_dict(self):
+        return {"log_alpha": self.log_alpha.detach().clone(), **super()._state_dict()}
 
-    def _load_state_dict(self, state: Dict[str, Any]) -> None:
+    def _load_state_dict(self, state):
         if "log_alpha" in state:
-            # Preserve the optimizer's reference to this leaf tensor.
             with torch.no_grad():
                 self.log_alpha.copy_(state["log_alpha"])
-        self.policy.load_state_dict(state["policy"])
-        self.q1.load_state_dict(state["q1"])
-        self.q2.load_state_dict(state["q2"])
-        self.q1_target.load_state_dict(state["q1_target"])
-        self.q2_target.load_state_dict(state["q2_target"])
-
+        super()._load_state_dict(state)
 
 
 @register("sac")

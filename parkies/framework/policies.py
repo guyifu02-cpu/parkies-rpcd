@@ -70,7 +70,7 @@ def mpc_policy(state: np.ndarray, env: ParkIESEnv, t: int) -> np.ndarray:
     a = rule_policy(state, env, t)
     price = env.data["price"]
     pr = float(price[min(t, cfg.horizon - 1)])
-    fut = price[min(t + 1, cfg.horizon - 1): min(t + 5, cfg.horizon)]
+    fut = price[min(t + 1, cfg.horizon - 1): min(t + 1 + round(4 / cfg.dt), cfg.experiment.forecast_stop(t))]
     avg_future = float(np.mean(fut)) if len(fut) else pr
     if pr < 0.85 * avg_future:
         a[lay["bes_idx"]] = 0.55

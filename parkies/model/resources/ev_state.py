@@ -130,6 +130,9 @@ def compute_state(
     window_end = 1 + int(current_window_future)
     window_drive = float(np.sum(profile.drive[start:window_end])) if available else 0.0
     future_recover = window.recoverable(p_ch, future, remaining_future, cfg)
+    # 余量特征、紧迫阈值与奖励统一用小时。recoverable 的输入仍为离散步数。
+    remaining_now *= window.dt
+    remaining_future *= window.dt
     current_window_recover = float(p_ch * window.eta_ch * max(current_window_future, 0.0) * window.dt)
     deadline_recover = (
         current_window_recover if (available and bool(cfg.ev_deadline_current_window)) else future_recover

@@ -300,6 +300,17 @@ def _trace_rows(method: str, seed: int, scenario_name: str,
     return out
 
 
+def _ev_availability_metrics(traj):
+    """即使没有违约，也记录必充电量、持续时间和截止压力。"""
+    if not traj or not any(row.get("mv_candidate_count", 0) for row in traj):
+        return {}
+    dt = traj[0]["dt_hours"]
+    return dict(EV_MustCharge=sum(row["ges_ev_must_ch"] for row in traj) * dt,
+                EV_MustChargeHours=sum(row["ges_ev_must_ch"] > 0 for row in traj) * dt,
+                EV_MaxSoftPressure=max(row["ges_ev_soft_pressure_max"] for row in traj),
+                EV_V2GAvailableHours=sum(row["ges_ev_dis_max"] > 0 for row in traj) * dt)
+
+
 def _hvac_diag_from_traj(traj: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     if not traj:
         return {}
@@ -313,17 +324,16 @@ def _hvac_diag_from_traj(traj: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
                 vals.append(0.0)
         return np.asarray(vals, dtype=float)
 
+    dt = float(traj[0].get("dt_hours", 1.0))
     hvac, base, grid = arr("hvac_total"), arr("hvac_base_power"), arr("grid_buy")
-    price, mu = arr("price"), arr("mu_grid")
     cv = arr("comfort_violation")
     vc, vd = arr("hvac_virtual_charge"), arr("hvac_virtual_discharge")
     esoc = arr("hvac_esoc_mean")
-    _ = price, mu  # 保留读取以便与历史列一致（不参与下式）
     return dict(
-        HVAC_Energy=float(np.sum(hvac)),
-        HVAC_BaseEnergy=float(np.sum(base)),
-        HVAC_FlexEnergy=float(np.sum(hvac - base)),
-        HVAC_AbsFlexEnergy=float(np.sum(np.abs(hvac - base))),
+        HVAC_Energy=float(np.sum(hvac) * dt),
+        HVAC_BaseEnergy=float(np.sum(base) * dt),
+        HVAC_FlexEnergy=float(np.sum(hvac - base) * dt),
+        HVAC_AbsFlexEnergy=float(np.sum(np.abs(hvac - base)) * dt),
         HVAC_VirtualCharge=float(traj[-1].get("hvac_virtual_charge_cum", np.sum(vc))),
         HVAC_VirtualDischarge=float(traj[-1].get("hvac_virtual_discharge_cum", np.sum(vd))),
         HVAC_ESOC_Mean=float(np.mean(esoc)) if len(esoc) else 0.0,
@@ -357,10 +367,21 @@ def _base_row(method: str, seed: int, case: Case,
     return row
 
 
+def time_overrides(step_minutes):
+    """训练、冻结策略评估和实验设计共用同一个全天网格。"""
+    if step_minutes not in (15, 60):
+        raise ValueError("step_minutes must be 15 or 60")
+    return dict(dt=step_minutes / 60, horizon=1440 // step_minutes)
+
+
+def _experiment_base(exp, args):
+    return _merge(exp.base(args), time_overrides(getattr(args, "step_minutes", 60)))
+
+
 def _execute(exp: Experiment, args, out: Path, th: FeasibilityThresholds):
     """跑一个实验：返回 (rows, logs, traces)。"""
     episodes = int(getattr(args, "episodes", None) or P.EPISODES)
-    base_ov = exp.base(args)
+    base_ov = _experiment_base(exp, args)
     cases = exp.resolve_cases(args)
     rows: List[Dict[str, Any]] = []
     logs: List[Dict[str, Any]] = []
@@ -439,6 +460,8 @@ def _execute(exp: Experiment, args, out: Path, th: FeasibilityThresholds):
                                  keep_scenario=(exp.style == "train_sweep")))
                     rows.append(m)
                     traces.extend(_trace_rows(method, seed, case.label, traj))
+    for row in (*rows, *logs):
+        row.update(StepMinutes=round(base_ov["dt"] * 60), StepsPerDay=base_ov["horizon"])
     return rows, logs, traces
 
 
@@ -599,10 +622,11 @@ EXPERIMENTS: Dict[str, Experiment] = {e.id: e for e in [
         train_per_case=False, style="sweep", table_prefix="A2_bes_capacity"),
     Experiment(
         id="A3", title="EV 车队与渗透率", out_label="A3_EV_FLEET_s2024_300ep",
-        base=_scene(P.scene_normal),
+        base=lambda args: dict(P.scene_normal(), ev_mobility_profile="typed"),
         cases=P.ev_fleet_specs(),
         seeds=P.SEEDS_ONE, methods=RPCD, eval_every=P.EVAL_ABLATION,
-        train_per_case=False, style="sweep", table_prefix="A3_ev_fleet"),
+        train_per_case=False, style="sweep", table_prefix="A3_ev_fleet",
+        extra_metrics=_ev_availability_metrics),
     Experiment(
         id="A4b", title="设计空间可行性", out_label="A4b_DESIGN_SPACE_s2024_300ep",
         base=_scene(P.scene_normal),
@@ -631,10 +655,35 @@ CASES = EXPERIMENTS   # main.py 旧接口
 # ============================================================================
 # 入口
 # ============================================================================
+def _save_mobility(out, exp, args, seeds):
+    """记录实际输入，物理离站跨午夜计算，另列日末服务结算。"""
+    rows = []
+    base = _experiment_base(exp, args)
+    for seed in seeds:
+        for case in exp.resolve_cases(args):
+            cfg, env = make_env(seed, overrides=_merge(base, case.overrides))
+            for i, typ in enumerate(cfg.ev_types):
+                plugged = env.ev_avail[i]
+                departures = plugged & ~np.roll(plugged, -1)
+                drive = env.ev_drive_by_type[i]
+                if np.any(drive[plugged]):
+                    raise ValueError(f"{case.label} {typ[0]} drives while plugged in")
+                rows.append(dict(seed=seed, case=case.label, profile=cfg.ev_mobility_profile,
+                                 vehicle=typ[0], count=typ[1], dt=cfg.dt,
+                                 connected_hours=plugged.sum() * cfg.dt,
+                                 departure_count=int(departures.sum()),
+                                 departure_hours="|".join(str((k + 1) * cfg.dt) for k in np.flatnonzero(departures)),
+                                 terminal_service=int(plugged[-1] and plugged[0]),
+                                 drive_kwh=drive.sum(), initial_kwh=env.soc_ev[i]))
+    write_rows_csv(out / "A3_mobility.csv", rows)
+
+
 def run_case(case_id: str, args: argparse.Namespace) -> int:
     """跑一个实验：读 params → 训练/评测 → 自动写 results。"""
     exp = EXPERIMENTS[case_id]
     out_root = Path(getattr(args, "out", RESULTS) or RESULTS).expanduser()
+    if getattr(args, "step_minutes", 60) == 15:
+        out_root /= "intraday_15min"
     out_root.mkdir(parents=True, exist_ok=True)
     out = _subdir(out_root, exp.out_label)
 
@@ -642,8 +691,10 @@ def run_case(case_id: str, args: argparse.Namespace) -> int:
     methods = list(getattr(args, "methods", None) or exp.methods)
     exp = replace(exp, seeds=tuple(seeds), methods=tuple(methods))
     # 设计表：与历史 results/*_design.csv 同样的扁平结构（每行一条基准配置）
-    _save_design(out, exp.id, [dict(experiment=exp.id, seeds=seeds,
-                                    methods=methods, **exp.base(args))])
+    _save_design(out, exp.id, [dict(experiment=exp.id, seeds=seeds, episodes=getattr(args, "episodes", None) or P.EPISODES,
+                                    methods=methods, **_experiment_base(exp, args))])
+    if exp.id == "A3":
+        _save_mobility(out, exp, args, seeds)
     if getattr(args, "dry_run", False):
         print(f"[{exp.id}] dry-run，设计已保存: {out}")
         return 0

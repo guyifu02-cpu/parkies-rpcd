@@ -68,7 +68,7 @@ def _aggregate_action(a, env, cfg, t, csig, states):
 
 
 def _target_esoc(cfg, tt, csig, comfort_queue):
-    if 6 <= tt < 8:
+    if 6 <= tt * cfg.dt < 8:
         esoc_target = float(cfg.hvac_esoc_target_prework)
     elif csig.high_renewable and (csig.low_carbon or csig.low_price or csig.renewable_surplus > 0):
         esoc_target = min(0.68, float(cfg.hvac_esoc_max_work))
@@ -86,7 +86,7 @@ def _target_esoc(cfg, tt, csig, comfort_queue):
 
 def _cluster_action(a, env, cfg, tt, csig, n_cl):
     d = env.data
-    if not (d["work"][tt] > 0.5 or 6 <= tt < 8):
+    if not (d["work"][tt] > 0.5 or 6 <= tt * cfg.dt < 8):
         return
     esoc_target = _target_esoc(cfg, tt, csig, env.queues.comfort)
     tmin, tmax = cfg.temp_min_work, cfg.temp_max_work
@@ -95,13 +95,13 @@ def _cluster_action(a, env, cfg, tt, csig, n_cl):
         t_target = np.asarray(tmax, dtype=float) - esoc_target * span
     else:  # heating: high ESOC means higher target temperature
         t_target = np.asarray(tmin, dtype=float) + esoc_target * span
-    pred_no = hvac.free_temperature(cfg.building, env.temp, d["tout"][tt], d["internal"][:, tt])
-    denom = float(cfg.thermal_chi) * cfg.hvac_b
+    pred_no = hvac.free_temperature(env.step_building, env.temp, d["tout"][tt], d["internal"][:, tt])
+    denom = float(cfg.thermal_chi) * env.step_hvac.hvac_b
     p_req = (t_target - pred_no) / np.where(np.abs(denom) < 1e-9, 1e-9, denom)
     p_req = np.clip(p_req, 0.0, cfg.hvac_p_max)
     try:
         p_base = env.ges.comfort_neutral_baseline_power(env, tt, np.asarray(tmin), np.asarray(tmax))
-        hvac_min = 0.15 if 6 <= tt < 8 else 0.13
+        hvac_min = 0.15 if 6 <= tt * cfg.dt < 8 else 0.13
         low, high = hvac.ratio_limits(env, tt, True, True, hvac_min)
         p_lo, p_hi = low * cfg.hvac_p_max, high * cfg.hvac_p_max
         p_base = np.clip(p_base, p_lo, p_hi)
@@ -149,7 +149,7 @@ def lyap_action(env, cfg, t):
     d = env.data
     tt = min(t, cfg.horizon - 1)
     price = float(d["price"][tt])
-    price_high = quantile(d["price"], 0.70, 0.80)
+    price_high = quantile(d["price"][:cfg.experiment.forecast_stop(t)], 0.70, 0.80)
     bs = float(d["base"][:, tt].sum())
     pv, wt = float(d["pv"][tt]), float(env.wt_power[tt])
     mu = float(env._grid_mu(tt, pv, wt, bs + 1.0))

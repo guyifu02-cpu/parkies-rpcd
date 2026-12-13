@@ -4,7 +4,8 @@
 用法
 ----
     python main.py list            # 列出 16 个实验
-    python main.py run E1          # 跑一个实验
+    python main.py run E1 --step-minutes 15  # 日内 96 步，独立保存
+    python main.py run E1          # 小时基线 24 步
     python main.py run E1 --episodes 10 --seeds 2024 --out runs
     python main.py all             # 按顺序跑全部实验
     python main.py figures         # 生成 21 张图（读取 results）
@@ -39,6 +40,7 @@ def _parse(argv: list[str]):
         pass
 
     a = Args()
+    a.step_minutes = 60
     a.episodes = P.EPISODES
     a.seeds = None
     a.methods = None
@@ -64,6 +66,8 @@ def _parse(argv: list[str]):
         tok = argv[i]
         if tok.startswith("--"):
             key = tok[2:].replace("-", "_")
+            if key == "step_minutes" and (i + 1 >= len(argv) or argv[i + 1] not in ("15", "60")):
+                raise SystemExit("--step-minutes 只接受 15 或 60")
             if key in ("dry_run", "include_boundary", "policy_safety_layer"):
                 setattr(a, key, True)
                 i += 1
@@ -97,14 +101,14 @@ def cmd_figures() -> int:
     return subprocess.call([sys.executable, str(script), "all"], cwd=str(script.parent))
 
 
-def cmd_smoke() -> int:
+def cmd_smoke(step_minutes=60) -> int:
     """30 秒自检：环境 + 规则基线。"""
     from parkies.framework.setup import make_env
     from parkies.framework.policies import rule_policy
     from parkies.framework.evaluate import rollout_policy
     from parkies.framework.evaluate import compute_metrics
 
-    cfg, env = make_env(2024, overrides={})
+    cfg, env = make_env(2024, overrides=experiments.time_overrides(step_minutes))
     m = compute_metrics(rollout_policy(env, rule_policy), cfg, env)
     print(f"env ok: horizon={cfg.horizon}, dt={cfg.dt}h, state_dim={cfg.state_dim}")
     print(f"rule baseline: net_cost={m['net_cost']:.1f} CNY, "
@@ -141,14 +145,17 @@ def main() -> int:
         return rc
 
     if cmd == "smoke":
-        return cmd_smoke()
+        return cmd_smoke(_parse(rest).step_minutes)
 
     if cmd == "figures":
         return cmd_figures()
 
     if cmd == "full":
+        args = _parse(rest)
+        if args.step_minutes == 15:
+            raise SystemExit("旧论文图仅适用小时数据，请用 all --step-minutes 15 运行日内实验")
         cmd_smoke()
-        experiments.run_all(_parse(rest))
+        experiments.run_all(args)
         return cmd_figures()
 
     print(f"未知命令 {cmd}；可用: list / run / all / smoke / figures / full")

@@ -124,7 +124,8 @@ class HeterogeneousEVFleet:
 def make_profiles(cfg):
     """构造电价、可再生能源和负荷曲线。场景种子与训练种子可独立指定。"""
     T = int(cfg.horizon)
-    h = np.arange(T)
+    # 小时合成源荷采用零阶保持，两种分辨率同一场景的日能量相同。
+    h = np.arange(T) // round(1 / cfg.dt)
     n = int(cfg.n_buildings)
     rng = np.random.default_rng(cfg.scenario_seed if cfg.scenario_seed is not None else cfg.seed)
 
@@ -140,7 +141,7 @@ def make_profiles(cfg):
     pv_peak = float(cfg.pv_peak_kw)
     pv = np.maximum(0.0, np.sin((h - 6) / 12.0 * np.pi)) * pv_peak
     # mild cloud perturbation, deterministic under scenario_seed
-    cloud = 1.0 - 0.06 * rng.random(T)
+    cloud = 1.0 - 0.06 * rng.random(24)[h]
     pv = pv * cloud
     scen = str(cfg.scenario_name).lower()
     if 'high_renewable' in scen or 'high_res' in scen:

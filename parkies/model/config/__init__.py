@@ -78,6 +78,8 @@ class CampusConfig:
         for name in ("hvac_p_max", "temp_init", "temp_min_work", "temp_max_work", "temp_min_off",
                      "temp_max_off", "thermal_a", "hvac_b", "internal_gain_b"):
             setattr(self, name, _resize_array(getattr(self, name), self.n_buildings, name))
+        if self.dt not in (1.0, 0.25):
+            raise ValueError("dt must be 1 hour or 0.25 hours")
         self.thermal_chi = float(self.thermal_chi)
         if not self.ev_enabled:
             self.ev_types = ()

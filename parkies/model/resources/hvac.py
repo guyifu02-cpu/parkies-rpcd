@@ -1,6 +1,7 @@
 """楼栋热储能、舒适边界、功率投影与簇级协调。"""
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any, Tuple
 
 import numpy as np
@@ -67,7 +68,7 @@ def hvac_esoc(cfg, temp: np.ndarray, tmin: np.ndarray, tmax: np.ndarray, *, clip
 def interior_ratio(env, t, ratio, hvac_min, gain, *, clip_esoc):
     """按簇调整功率。调度使用原始 ESOC，末端投影使用物理区间内的 ESOC。"""
     cfg = env.cfg
-    work = env.data["work"][t] > 0.5 or 6 <= t < 8
+    work = env.data["work"][t] > 0.5 or 6 <= t * cfg.dt < 8
     if work:
         tmin, tmax = cfg.temp_min_work, cfg.temp_max_work
         lower, upper = cfg.hvac_esoc_min_work, cfg.hvac_esoc_max_work
@@ -104,6 +105,19 @@ def cluster_reduce(env: Any, values: np.ndarray, how: str = "mean") -> np.ndarra
 def cluster_mean(env: Any, values: np.ndarray) -> np.ndarray:
     return cluster_reduce(env, values, "mean")
 
+def thermal_parameters(building: BuildingConfig, hvac: HVACConfig, dt):
+    """对恒定输入的一阶热平衡做精确离散化，保留配置中的小时模板。"""
+    if dt == 1:
+        return building, hvac
+    a = np.asarray(building.thermal_a, dtype=float)
+    if np.any((a < 0) | (a > 1)):
+        raise ValueError("thermal_a must be in [0, 1]")
+    step_a = a ** dt
+    gain = np.divide(1 - step_a, 1 - a, out=np.full_like(a, dt), where=a != 1)
+    return (replace(building, thermal_a=step_a, internal_gain_b=gain * building.internal_gain_b),
+            replace(hvac, hvac_b=gain * hvac.hvac_b))
+
+
 def free_temperature(cfg: BuildingConfig, temp, outdoor, internal):
     """无暖通功率时的下一步室温，供基线、投影与实际热平衡共用。"""
     inertia = np.asarray(cfg.thermal_a)
@@ -134,8 +148,8 @@ def comfort_neutral_baseline_power(env: Any, t: int, tmin: np.ndarray, tmax: np.
     d = env.data
     tt = min(t, cfg.horizon - 1)
     target = 0.5 * (np.asarray(tmin, dtype=float) + np.asarray(tmax, dtype=float))
-    pred_no = free_temperature(cfg.building, env.temp, d["tout"][tt], d["internal"][:, tt])
-    denom = float(cfg.thermal_chi) * cfg.hvac_b
+    pred_no = free_temperature(env.step_building, env.temp, d["tout"][tt], d["internal"][:, tt])
+    denom = float(cfg.thermal_chi) * env.step_hvac.hvac_b
     # T_next = pred_no + chi*b*P => P = (target - pred_no)/(chi*b)
     p = (target - pred_no) / np.where(np.abs(denom) < 1e-9, np.sign(denom) * 1e-9 + 1e-9, denom)
     return np.clip(p, 0.0, cfg.hvac_p_max)
@@ -347,9 +361,9 @@ def physical_ratio_bounds(env, t: int, comfort_on: bool):
     if raw or not cfg.ly_safety_layer or not comfort_on:
         return 0.0, 1.0
     k = min(int(t), cfg.horizon - 1)
-    pred = free_temperature(cfg.building, env.temp, env.data["tout"][k], env.data["internal"][:, k])
+    pred = free_temperature(env.step_building, env.temp, env.data["tout"][k], env.data["internal"][:, k])
     tmin, tmax = comfort_bounds(env, k)
-    return comfort_ratio_bounds(cfg.hvac, cfg.thermal_chi < 0, pred, tmin, tmax)
+    return comfort_ratio_bounds(env.step_hvac, cfg.thermal_chi < 0, pred, tmin, tmax)
 
 
 def ratio_limits(env, t, enabled, comfort_on, hvac_min):

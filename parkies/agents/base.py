@@ -8,7 +8,7 @@
     agent.push(s, a, r, ns, done, drift, meta)                 写入回放池
     agent.save(path, episode=, metrics=) / agent.load(path)    检查点
 
-子类只需实现 _act / _update / _state_dict / _load_state_dict。
+子类声明权重名称并实现动作和梯度更新。
 """
 from __future__ import annotations
 
@@ -20,6 +20,10 @@ from typing import Any, Dict, Optional
 import numpy as np
 import torch
 
+from .networks import Actor
+from .optimization import Batch
+from .replay import ReplayBuffer
+
 
 class AgentBase:
     """算法基类：固定对外签名，收敛探索噪声、软更新与检查点等样板。"""
@@ -29,20 +33,33 @@ class AgentBase:
     current_ep: int = 0
     update_steps: int = 0
 
-    # ------------------------------------------------------------------
-    # 子类实现
-    # ------------------------------------------------------------------
+    network_names: tuple[str, ...] = ()
+    uses_supervision = False
+
+    def __init__(self, action_dim, cfg):
+        self.cfg = cfg
+        self.action_dim = action_dim
+        self.device = torch.device(cfg.device)
+        self.buf = ReplayBuffer(cfg.buffer_size)
+        self.last_update_info = {}
+
     def _act(self, state: np.ndarray, explore: bool) -> np.ndarray:
         raise NotImplementedError
 
-    def _update(self) -> Dict[str, float]:
+    def _update(self) -> Dict[str, Any]:
         raise NotImplementedError
 
-    def _state_dict(self) -> Dict[str, Any]:
-        raise NotImplementedError
+    def _state_dict(self):
+        return {key: getattr(self, key).state_dict() for key in self.network_names}
 
-    def _load_state_dict(self, state: Dict[str, Any]) -> None:
-        raise NotImplementedError
+    def _load_state_dict(self, state):
+        for key in self.network_names:
+            getattr(self, key).load_state_dict(state[key])
+
+    def _sample(self, *, targets=False, distill=False):
+        arrays, meta = self.buf.training_batch(self.cfg.batch_size, targets=targets, distill=distill)
+        batch = Batch(*(torch.as_tensor(x, dtype=torch.float32, device=self.device) for x in arrays))
+        return batch, meta
 
     # ------------------------------------------------------------------
     # 统一对外接口
@@ -59,7 +76,8 @@ class AgentBase:
         if len(self.buf) < self.cfg.batch_size:
             return None
         self.update_steps += 1
-        return dict(self._update())
+        self.last_update_info = self._update()
+        return dict(self.last_update_info)
 
     def push(self, s, a, r, ns, done, drift=None,
              meta: Optional[Dict[str, Any]] = None) -> None:
@@ -148,9 +166,9 @@ class AgentBase:
     def set_episode(self, ep: int) -> None:
         self.current_ep = int(ep)
 
-    def update_stats(self) -> Dict[str, float]:
+    def update_stats(self) -> Dict[str, Any]:
         """最近一步更新的诊断量，供训练日志使用。"""
-        return dict(getattr(self, "last_update_info", None) or {})
+        return dict(self.last_update_info)
 
     def soft_update(self, target: torch.nn.Module, src: torch.nn.Module) -> None:
         """目标网络软更新：target <- (1-tau)*target + tau*src。"""
@@ -166,3 +184,24 @@ class AgentBase:
         if base.size >= action_dim:
             return base[:action_dim]
         return np.pad(base, (0, action_dim - base.size), constant_values=0.20)
+
+
+class DeterministicAgent(AgentBase):
+    """DDPG 和 TD3 的确定性策略及外加探索噪声。"""
+
+    def __init__(self, state_dim, action_dim, cfg):
+        super().__init__(action_dim, cfg)
+        self.actor = Actor(state_dim, action_dim, cfg.hidden).to(self.device)
+        self.actor_target = Actor(state_dim, action_dim, cfg.hidden).to(self.device)
+        self.actor_target.load_state_dict(self.actor.state_dict())
+        self.opt_a = torch.optim.Adam(self.actor.parameters(), lr=cfg.actor_lr)
+        self.noise_std = cfg.noise_std_init
+        self.noise_scales = self.make_noise_scales(action_dim)
+
+    @torch.no_grad()
+    def _act(self, state, explore):
+        x = torch.as_tensor(state, dtype=torch.float32, device=self.device).unsqueeze(0)
+        action = self.actor(x).cpu().numpy()[0]
+        if explore:
+            action = action + np.random.normal(0., self.noise_std, size=self.action_dim) * self.noise_scales
+        return action
