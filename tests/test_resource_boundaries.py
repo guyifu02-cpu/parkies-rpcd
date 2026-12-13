@@ -133,7 +133,7 @@ def test_comfort_total_uses_same_per_building_measure():
 def test_same_value_first_direction_wins_without_double_spending():
     cfg = CampusConfig()
     states = [SimpleNamespace(available=True, p_ch=10.0, p_dis=10.0)]
-    candidates = [dict(kind="ev", idx=0, dir=d, pmax=5.0, mv=1.0, group=d) for d in ("dis", "ch")]
+    candidates = [dict(kind="ev", idx=0, dir=d, pmax=5.0, priority=1.0, group=d) for d in ("dis", "ch")]
     diag = dict(coord_ev_v2g_kw=0.0, EV_V2GBudgetUsed=0.0, mv_discharge_kw=0.0)
     _, _, _, actions, net, left, _ = allocate(
         candidates,
@@ -142,7 +142,6 @@ def test_same_value_first_direction_wins_without_double_spending():
         envlp=None,
         ev_states=states,
         t=0,
-        signal=None,
         hp=np.zeros(1),
         bc=0.0,
         bd=0.0,
@@ -153,8 +152,6 @@ def test_same_value_first_direction_wins_without_double_spending():
         p_net=50.0,
         group_left={"ch": 10.0, "dis": 10.0},
         diag=diag,
-        renewable_score=0.0,
-        qC_norm=0.0,
     )
     assert actions == [-0.5] and net == 45.0
     assert left == {"ch": 10.0, "dis": 5.0}
@@ -171,12 +168,12 @@ def test_v2g_budget_has_no_floor_and_respects_ablation():
 
 
 def test_v2g_prioritizes_slack_and_protects_mandatory_charging():
-    states = [SimpleNamespace(available=True, cap=100, v2g_margin=v) for v in (10, 40, 50)]
+    states = [SimpleNamespace(available=True, cap=100, v2g_margin=v, need=0.0) for v in (10, 40, 50)]
     envelope = SimpleNamespace(ev_flex_ch_max=30, ev_dis_max=30, ev_flex_ch_max_by_type=[10]*3,
                                ev_dis_max_by_type=[10]*3)
-    candidates = CandidateCollector(CampusConfig())
+    candidates = CandidateCollector()
     add_candidates(candidates, envelope, {"ev_flex": 0., "ev_v2g": 6.}, states, [0, 0, 1])
-    ranked = sorted(candidates.items, key=lambda c: -c["mv"])
+    ranked = sorted(candidates.items, key=lambda c: -c["priority"])
     assert [c["idx"] for c in ranked] == [1, 0]
     assert all(c["pmax"] == 6 and c["dir"] == "dis" for c in ranked)
 

@@ -214,11 +214,6 @@ class ParkIESEnv:
             ev_v2g / max(ev_cap, 1.0),
         ]
 
-    def _coord_signal(self, signal) -> dict:
-        """RPCD 标量归一化（实现见 coordination/signals.py）。"""
-        from parkies.model.coordination.signals import normalize
-        return normalize(signal)
-
     def _queue_shadow_prices(self) -> dict:
         """四类核心队列的归一化影子价格（实现见 queues.py）。"""
         return self.queues.shadow_prices()

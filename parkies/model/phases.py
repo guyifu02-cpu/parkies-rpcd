@@ -108,7 +108,7 @@ def _phase_1(
     else:
         res.hr_b = _hvac._hvac_actor_intent_to_ratio(
             ctx.env, ctx.t, ctx.action[:ctx.n_clusters], hvac_enabled=bool(res.hvac_enabled), comfort_on=bool(res.comfort_on),
-            hvac_min=float(res.hvac_min), signal=None)
+            hvac_min=float(res.hvac_min))
     # Keep HVAC virtual storage inside a comfort interior band.
     # This preserves the GES behavior without using the whole comfort boundary.
     if bool(ctx.cfg.hvac_esoc_interior_guard) and res.hvac_enabled:
@@ -124,17 +124,9 @@ def _phase_1(
                 if ctx.cfg.ev_must_charge_in_renewable_signal else 0.0)
     carbon.carbon_sig = _load_signal(ctx, res, carbon, required)
 
-    # Active HVAC-as-storage control.  The actor output is treated as
-    # intent; this bounded soft layer makes HVAC respond to RPCD and ESOC queue
-    # before comfort violation appears.
+    # 主动储能层（按 RPCD 信号围绕目标偏置 HVAC）已删除：HVAC 功率只由
+    # Actor 预算与物理包络决定；固定日程目标只作为 Lyapunov qT 的参考点。
     audit.hvac_coord_diag = {"hvac_coord_delta_kw": 0.0, "hvac_esoc_target_mean": 0.0, "hvac_esoc_mean": 0.0}
-    if bool(ctx.cfg.unified_ges_coord_enabled) and not bool(ctx.cfg.aggregate_resource_action):
-        res.hr_b, audit.hvac_coord_diag = _hvac._apply_hvac_active_storage(
-            ctx.env, ctx.t, res.hr_b, bs=float(res.bs), pv=float(res.pv), wt=float(res.wt), price=float(ctx.price), mu=float(carbon.mu),
-            signal=carbon.carbon_sig, hvac_enabled=bool(res.hvac_enabled), comfort_on=bool(res.comfort_on),
-            hvac_min=float(res.hvac_min))
-        res.hp = res.hr_b * ctx.cfg.hvac_p_max
-        carbon.carbon_sig = _load_signal(ctx, res, carbon, required)
 
     # Save Q_t before queue updates.  Drift-plus-penalty should use current
     # queues Q_t multiplied by current violations g_t, not the already-updated

@@ -62,8 +62,6 @@ class HVACConfig:
     hvac_esoc_target_prework: float = 0.66
     hvac_esoc_target_work: float = 0.56
     hvac_esoc_target_off: float = 0.42
-    hvac_esoc_target_lowcarbon_boost: float = 0.10
-    hvac_esoc_target_release_drop: float = 0.16
     hvac_pref_sigma: float = 0.0
 
 

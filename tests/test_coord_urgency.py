@@ -1,0 +1,206 @@
+# -*- coding: utf-8 -*-
+"""协调器职责契约：经济决策归 Actor，协调器只做分配与可行性裁剪。
+
+本文件锁定 W3 的三条改动（对应 docs/协调器职责.md）：
+
+1. ``v2g.cycle_margin`` 的预算清零门槛已删除——V2G 是否划算由 Actor 学，
+   协调器不得再用收益/损耗门槛改变方向或清零预算；
+2. 候选排序键改为"紧迫度 × 剩余预算份额"，紧迫度只取包络里的物理/服务量，
+   价格、碳价、队列影子价不参与；没有正边际门槛，priority=0 的请求也要执行；
+3. ``hvac_esoc_targets`` 是固定日程参考点，不再按 RPCD 信号抬高/压低，也不再
+   进入包络门限（``ges_envelope_respect_esoc_target`` 与 deadband 分支已删除）。
+
+旧断言对应哪条被删规则，逐条写在测试 docstring 里。
+"""
+from __future__ import annotations
+
+import copy
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+import pytest  # noqa: E402
+
+from experiments import time_overrides  # noqa: E402
+from parkies.framework.setup import make_env  # noqa: E402
+from parkies.model.coordination import marginal as M  # noqa: E402
+from parkies.model.coordination import v2g  # noqa: E402
+from parkies.model.coordination.ev_bids import add_candidates as add_ev_candidates  # noqa: E402
+from parkies.model.coordination.marginal import CandidateCollector, allocate  # noqa: E402
+from parkies.model.resources import hvac as H  # noqa: E402
+from specs.scenes import e1_medium_conflict_overrides  # noqa: E402
+
+_STEP_MINUTES = 60
+
+
+def _make_scene_env():
+    return make_env(
+        2024,
+        overrides={**e1_medium_conflict_overrides(2024), **time_overrides(_STEP_MINUTES)},
+    )
+
+
+@pytest.fixture(scope="module")
+def base_env():
+    cfg, proto = _make_scene_env()
+    proto.reset()
+    proto.__dict__.pop("_resource_mods", None)
+    return cfg, proto
+
+
+@pytest.fixture()
+def env(base_env):
+    cfg, proto = base_env
+    e = copy.deepcopy(proto)
+    e.cfg = cfg
+    for name in ("ev_ctrl", "carbon_load", "ges", "queues", "ges_env", "carbon_ledger", "carbon"):
+        getattr(e, name).cfg = cfg
+    e.reset()
+    return cfg, e
+
+
+def _advance_to(e, t: int):
+    for _ in range(int(t)):
+        e.step(np.zeros(int(e.cfg.action_dim)))
+
+
+def _marginal_at(e, t: int, *, intent: dict):
+    """在 t 时刻用给定 Actor 预算直接调用协调器，返回 (diag, ev_actions)。"""
+    d = e.data
+    bs = float(d["base"][:, t].sum())
+    pv = float(d["pv"][t])
+    wt = float(e.wt_power[t])
+    tmin, tmax = H.comfort_bounds(e, t)
+    hp0 = np.asarray(H.comfort_neutral_baseline_power(e, t, np.asarray(tmin), np.asarray(tmax)))
+    mu = float(e._grid_mu(t, pv, wt, bs + 1.0))
+    sig = e.carbon_load.signal(
+        e, t, price=float(d["price"][t]), mu=mu, base_load=bs,
+        hvac_load=float(hp0.sum()), renewable=pv + wt)
+    e._aggregate_resource_intent = dict(intent)
+    out = M.marginal_algorithm(
+        e, t, bs, hp0, pv, wt, 0.0, 0.0, [0.0] * e.ev.n_types,
+        signal=sig, hvac_enabled=True, comfort_on=True, hvac_min=0.0)
+    return out[-1], out[3]
+
+
+# ---------------------------------------------------------------------------
+# 1. V2G 收益门槛已删除
+# ---------------------------------------------------------------------------
+def test_coordinator_never_calls_cycle_margin(env, monkeypatch):
+    """协调器不得再读 cycle_margin：V2G 是否划算归 Actor 学习。
+
+    旧规则（已删）：``if budgets["ev_v2g"] > 0 and cycle_margin(...) <= 0:
+    budgets["ev_v2g"] = 0``。这正是 V2G 响应从 43 步塌缩到 7 步的直接原因。
+    用"被调用即报错"的 monkeypatch 锁死调用关系，比只看数值更直接。
+    """
+    cfg, e = env
+    _advance_to(e, 22)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("协调器不得用 cycle_margin 做经济取舍")
+
+    monkeypatch.setattr(v2g, "cycle_margin", _boom)
+    diag, _ev = _marginal_at(
+        e, 22, intent={"hvac_ch": 0., "hvac_dis": 0., "bes_ch": 0., "bes_dis": 0.,
+                       "ev_flex": 0., "ev_v2g": 0.9})
+    assert diag["coord_ev_v2g_kw"] > 0.0, "Actor 请求 V2G 时协调器必须按预算放电"
+
+
+def test_v2g_dispatch_survives_negative_cycle_margin(env):
+    """负 cycle_margin 时段 V2G 仍然执行：t=22 电价回落后放电量 > 0。
+
+    旧规则（已删）：t=22 的 cycle_margin<0，ev_v2g 预算被清零，执行 0 kW。
+    新契约：Actor 通过 ev_v2g 预算表达方向与幅度，协调器只做物理与净负荷裁剪。
+    """
+    cfg, e = env
+    _advance_to(e, 22)
+    t = 22
+    assert v2g.cycle_margin(cfg, t, e.data["price"]) < 0.0
+    action = np.zeros(int(cfg.action_dim))
+    action[5] = 0.9
+    _obs, _reward, _done, info = e.step(action)
+    assert float(info["coord_ev_v2g_kw"]) > 0.0
+    assert float(info["ev_dis"]) > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 2. 排序键 = 紧迫度 × 剩余预算份额（无经济权重、无正边际门槛）
+# ---------------------------------------------------------------------------
+def test_ev_priority_is_service_gap_times_budget_share():
+    """EV 候选优先级只由服务缺口 / SOC 余量与 Actor 预算份额组成。"""
+    state = SimpleNamespace(available=True, cap=100.0, need=50.0, v2g_margin=30.0)
+    envelope = SimpleNamespace(
+        ev_flex_ch_max=100.0, ev_dis_max=100.0,
+        ev_flex_ch_max_by_type=[100.0], ev_dis_max_by_type=[100.0])
+    cand = CandidateCollector()
+    add_ev_candidates(cand, envelope, {"ev_flex": 50.0, "ev_v2g": 20.0}, [state], [0.0])
+    charge, discharge = cand.items
+    assert charge["dir"] == "ch" and discharge["dir"] == "dis"
+    # 紧迫度 = need/cap=0.5、v2g_margin/cap=0.3；份额 = budget/包络容量。
+    assert charge["priority"] == pytest.approx(0.5 * 0.5)
+    assert discharge["priority"] == pytest.approx(0.3 * 0.2)
+
+
+def test_zero_priority_requests_still_consume_budget():
+    """没有正边际门槛：priority=0 的候选仍按预算执行。
+
+    旧规则（已删）：``mv > mv_low_positive_threshold`` 才入池，低价值请求被丢弃、
+    预算留空。新契约下这会让调度吞吐量上升——预算是 Actor 的请求，不是协调器的
+    经济判断，必须按序用满物理可行的那部分。
+    """
+    bids = [dict(kind="bes", idx=0, dir="ch", group="bes_ch", priority=0.0, pmax=40.0)]
+    _, bc, bd, _ev, p_net, left, _diag = allocate(
+        bids, env=None, cfg=None, envlp=None, ev_states=[], t=0, hp=np.zeros(1),
+        bc=0., bd=0., ev_actions=[], ch=np.zeros(0), dis=np.zeros(0), must=np.zeros(0),
+        p_net=0.0, group_left={"bes_ch": 40.0},
+        diag={"coord_surplus_absorb_kw": 0.0, "coord_bes_support_kw": 0.0,
+              "coord_hvac_release_kw": 0.0, "mv_charge_kw": 0.0, "mv_discharge_kw": 0.0,
+              "mv_candidate_count": 0})
+    assert bc == pytest.approx(40.0) and bd == pytest.approx(0.0)
+    assert p_net == pytest.approx(40.0)
+    assert left["bes_ch"] == pytest.approx(0.0)
+
+
+# ---------------------------------------------------------------------------
+# 3. HVAC 目标退化为固定日程参考点，不进入包络门限
+# ---------------------------------------------------------------------------
+def test_hvac_esoc_target_is_fixed_schedule_reference(env):
+    """HVAC 目标 = 固定日程 + 舒适带内的参考值，不再随 RPCD 信号移动。
+
+    旧规则（已删）：``hvac_esoc_target_lowcarbon_boost`` / ``_release_drop`` 按
+    charge/discharge 信号抬高/压低目标。现在目标是日程常量，只给 Lyapunov qT
+    与分配权重当参考。
+    """
+    import inspect
+
+    cfg, e = env
+    n_cl = int(cfg.n_clusters) if getattr(e, "use_clusters", False) else int(cfg.n_buildings)
+    params = inspect.signature(e.ges.hvac_esoc_targets).parameters
+    assert "signal" not in params, "目标函数不得再接收 RPCD 信号"
+    for t, expected, lo, hi in (
+        (7, cfg.hvac_esoc_target_prework, cfg.hvac_esoc_min_work, cfg.hvac_esoc_max_work),
+        (10, cfg.hvac_esoc_target_work, cfg.hvac_esoc_min_work, cfg.hvac_esoc_max_work),
+        (23, cfg.hvac_esoc_target_off, cfg.hvac_esoc_min_off, cfg.hvac_esoc_max_off),
+    ):
+        target = np.asarray(e.ges.hvac_esoc_targets(e, t), dtype=float)
+        assert target.shape == (n_cl,)
+        assert np.allclose(target, np.clip(expected, lo, hi))
+
+
+def test_esoc_target_gate_and_params_are_gone(env):
+    """包络门限只由物理舒适带决定：目标 deadband 分支与其开关参数已删除。
+
+    旧规则（已删）：``ges_envelope_respect_esoc_target`` 在 compute() 里按目标
+    上下 deadband 把充/放能力清零；``coord_hvac_keepaway_margin`` 收紧目标带宽。
+    """
+    cfg, _e = env
+    for name in ("ges_envelope_respect_esoc_target", "coord_hvac_keepaway_margin",
+                 "coord_hvac_charge_gain", "coord_hvac_release_gain",
+                 "coord_hvac_scarcity_release_gain", "coord_hvac_surplus_absorb_gain",
+                 "hvac_esoc_target_lowcarbon_boost", "hvac_esoc_target_release_drop"):
+        assert name not in cfg.flat_values(), f"{name} 应已删除"
