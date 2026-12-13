@@ -28,7 +28,7 @@ _BASELINE = dict(
     marginal_ges_coord_enabled=False, unified_ges_coord_enabled=False,
     aggregate_resource_action=False, include_subsidy_action=False,
     long_term_service_projector=False, ev_deadline_recoverability_guard=False,
-    ev_v2g_deadline_aware=False, bes_recoverability_guard=False, bes_recoverability_lite=False,
+    bes_recoverability_guard=False, bes_recoverability_lite=False,
     hvac_esoc_interior_guard=False, baseline_basic_state=True, baseline_strict_physical_only=True,
     baseline_disable_comfort_projection=True, baseline_direct_physical_hvac_action=True,
     baseline_reward_mode="instant_control_with_ev_user_service", baseline_disable_ev_asym_pen=True,

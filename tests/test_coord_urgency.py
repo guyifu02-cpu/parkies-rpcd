@@ -100,6 +100,9 @@ def test_coordinator_never_calls_cycle_margin(env, monkeypatch):
     """
     cfg, e = env
     _advance_to(e, 22)
+    # W2 的离站前能量边界在日末自然收紧，t=22 的物理可放余量可能为 0。
+    # 本用例锁的是"协调器不看收益门槛"，因此先把 SOC 抬到高位，保证存在可放余量。
+    e.soc_ev = np.asarray(e.ev.cap_by_type, dtype=float) * 0.92
 
     def _boom(*args, **kwargs):
         raise AssertionError("协调器不得用 cycle_margin 做经济取舍")
@@ -120,6 +123,8 @@ def test_v2g_dispatch_survives_negative_cycle_margin(env):
     cfg, e = env
     _advance_to(e, 22)
     t = 22
+    # 同上：把 SOC 抬到高位，让该时刻存在物理可放余量，才能真正检验收益门槛是否被删。
+    e.soc_ev = np.asarray(e.ev.cap_by_type, dtype=float) * 0.92
     assert v2g.cycle_margin(cfg, t, e.data["price"]) < 0.0
     action = np.zeros(int(cfg.action_dim))
     action[5] = 0.9

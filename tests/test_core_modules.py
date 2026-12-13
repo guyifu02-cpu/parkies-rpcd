@@ -955,10 +955,11 @@ def test_build_signals_power_balance_conservation(env):
 # 6. 安全投影（parkies/model/constraints/safety.py）
 # ===========================================================================
 def test_project_ev_caps_v2g_and_forces_charge(env):
-    """GSAOM EV 投影：不可用车型清零、V2G 后仍可恢复、截止缺口下强制充电。
+    """GSAOM EV 投影：不可用车型清零、V2G 由统一边界限制、截止缺口下强制充电。
 
     防的回归：幽灵 V2G（放完电到不了离站目标）、可恢复时被多余强制充电、
-    以及守卫静默失效（Active 标志为 0 却宣称安全）。
+    安全层自行重算离站目标（第三条服务规则）、以及守卫静默失效
+    （Active 标志为 0 却宣称安全）。
     """
     from parkies.model.constraints.safety import project_ev
 
@@ -966,56 +967,53 @@ def test_project_ev_caps_v2g_and_forces_charge(env):
     e.reset()
     n = int(e.ev.n_types)
     dt, eta_dis = float(cfg.dt), float(e.ev.eta_dis)
-    margin_kwh = float(cfg.gsaom_ev_guard_charge_margin_kwh)
+    eps = float(cfg.gsaom_ev_guard_eps_kw)
 
-    # t=0：只有可用车型参与；无截止缺口时不得凭空添加充电功率。
-    projected, diag = project_ev(e, 0, [-1.0] * n)
+    # t=0：只有可用车型参与；无截止缺口时不得凭空添加充电功率，
+    # V2G 只受同一 E_low 给出的 v2g_margin 限制。
+    states0 = e.ev_ctrl.all_states(e, 0)
+    projected, diag = project_ev(e, 0, [-1.0] * n, states=states0)
     assert int(diag["GSAOMEVGuardActive"]) == 1
-    assert len(projected) == n
     req_kw = [float(x) for x in str(diag["EVGuardRequiredChargeKWByType"]).split(",")]
-    for i in range(n):
+    assert req_kw == pytest.approx([st.urgent_kw for st in states0])
+    for i, st in enumerate(states0):
         assert -1.0 - 1e-12 <= projected[i] <= 1.0 + 1e-12
-        if not bool(e.ev_avail[i, 0]):
+        if not st.available:
             assert projected[i] == 0.0, "不可用车型必须被清零"
-        elif req_kw[i] <= float(cfg.gsaom_ev_guard_eps_kw):
+            continue
+        if st.urgent_kw > eps:
+            assert projected[i] == pytest.approx(min(1.0, st.urgent_kw / max(st.p_ch, 1e-9)))
+        else:
+            assert projected[i] == pytest.approx(
+                -min(1.0, st.v2g_margin * eta_dis / max(st.p_dis * dt, 1e-6)))
             assert projected[i] <= 0.0, "无截止缺口时不得强制充电"
 
-    # t=11：taxi 进入最后可恢复窗口，-1 必须被裁到"离站前仍可恢复"的功率。
-    projected11, _diag11 = project_ev(e, 11, [-1.0] * n)
-    st_taxi = e.ev_ctrl.state(e, 11, 1)
-    assert st_taxi.available
-    dep = _ev._ev_next_departure_slot(e, 1, 11)
-    assert dep is not None
-    future_slots = sum(1.0 for k in range(11 + 1, int(dep) + 1) if bool(e.ev_avail[1, k]))
-    drive_to_dep = float(np.sum(e.ev_drive_by_type[1, 11:int(dep) + 1]))
-    future_charge = st_taxi.p_ch * e.ev.eta_ch * future_slots * dt
-    margin_before = (st_taxi.soc + future_charge - drive_to_dep
-                     - st_taxi.target - margin_kwh)
-    assert margin_before > 0.0
-    ed_grid = abs(float(projected11[1])) * st_taxi.p_dis  # 电网侧放电功率
-    assert 0.0 < abs(float(projected11[1])) < 1.0, "靠近离站时 V2G 必须被裁剪"
-    # 放电后仍满足离站目标：允许的余量不得被透支。
-    assert margin_before - ed_grid * dt / eta_dis >= -1e-6
+    # V2G 裁剪：把 private 的 SOC 放到统一边界上方仅 100 kWh，-1 必须被裁到余量功率。
+    st0 = states0[0]
+    e.soc_ev[0] = st0.v2g_safe_floor + 100.0
+    states_trim = e.ev_ctrl.all_states(e, 0)
+    st_trim = states_trim[0]
+    assert st_trim.v2g_margin == pytest.approx(100.0)
+    trimmed, _diag_trim = project_ev(e, 0, [-1.0] * n, states=states_trim)
+    expected_trim = -min(1.0, 100.0 * eta_dis / max(st_trim.p_dis * dt, 1e-6))
+    assert trimmed[0] == pytest.approx(expected_trim)
+    assert abs(trimmed[0]) < 1.0, "靠近边界时 V2G 必须被裁剪"
 
-    # t=16：private 处于最后窗口且截止缺口不可恢复 => 负动作必须翻成充电。
-    projected16, diag16 = project_ev(e, 16, [-1.0] * n)
-    st16 = e.ev_ctrl.state(e, 16, 0)
+    # t=16：private 处于最后窗口且截止缺口不可恢复 => 负动作必须翻成充电，
+    # 且功率与 urgent_kw 完全一致（安全层不再自己重算离站目标）。
+    states16 = e.ev_ctrl.all_states(e, 16)
+    projected16, diag16 = project_ev(e, 16, [-1.0] * n, states=states16)
+    st16 = states16[0]
+    assert st16.available and st16.deadline_deficit > 0.0
     req16 = [float(x) for x in str(diag16["EVGuardRequiredChargeKWByType"]).split(",")]
-    assert st16.urgent_deficit > 0.0
-    assert req16[0] > 0.0
-    # 守卫公式：required_e = target + 离站前行驶 − soc − 窗口内可充，再折成功率。
-    dep16 = _ev._ev_next_departure_slot(e, 0, 16)
-    assert dep16 == 16  # 当前就是最后一个可用时隙
-    drive16 = float(np.sum(e.ev_drive_by_type[0, 16:int(dep16) + 1]))
-    required_e = max(0.0, st16.target + drive16 + margin_kwh - st16.soc)
-    required_kw = min(st16.p_ch, required_e / max(e.ev.eta_ch * dt, 1e-9))
-    expected_norm = min(1.0, required_kw / max(st16.p_ch, 1e-9))
-    assert projected16[0] == pytest.approx(expected_norm, abs=1e-9)
+    assert req16[0] == pytest.approx(st16.urgent_kw)
+    assert projected16[0] == pytest.approx(min(1.0, st16.urgent_kw / max(st16.p_ch, 1e-9)))
     assert projected16[0] > 0.0, "截止缺口下 V2G 意图必须被翻转为充电"
     assert int(diag16["GSAOMEVGuardActive"]) == 1
-    # 不可用车型（此处 taxi/bus/logistic）依旧清零。
+    # 不可用车型依旧清零。
     for i in range(1, n):
-        assert projected16[i] == 0.0
+        if not states16[i].available:
+            assert projected16[i] == 0.0
 
 
 def test_project_bes_respects_recoverable_band_and_mutual_exclusion(env):
