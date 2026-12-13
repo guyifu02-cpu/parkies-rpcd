@@ -85,7 +85,9 @@ def checkpoint_feasibility_metrics(
 
 def feasibility_first_checkpoint_score(metrics: Dict[str, Any],
                                        thresholds: Optional[FeasibilityThresholds] = None,
-                                       per_seed: Optional[List[Dict[str, Any]]] = None) -> float:
+                                       per_seed: Optional[List[Dict[str, Any]]] = None,
+                                       *,
+                                       feasibility: Optional[Dict[str, float]] = None) -> float:
     """Feasibility-first checkpoint score; lower is better.
 
     Selection order encoded by the score:
@@ -97,7 +99,8 @@ def feasibility_first_checkpoint_score(metrics: Dict[str, Any],
     preventing DDPG/TD3/SAC/RPCD checkpoints with hidden violations from being
     selected only because they have attractive cost or reward.
     """
-    f = checkpoint_feasibility_metrics(metrics, thresholds, per_seed)
+    # 调用方已经算过同一份可行性时直接复用，避免逐种子判定被重算一遍。
+    f = feasibility if feasibility is not None else checkpoint_feasibility_metrics(metrics, thresholds, per_seed)
     strict_success_rate = (
         f["CheckpointComfortSuccess"]
         + f["CheckpointEVSuccess"]
@@ -109,7 +112,9 @@ def feasibility_first_checkpoint_score(metrics: Dict[str, Any],
 
     net_cost = _metric_value(metrics, "NetCost", default=0.0)
     co2 = _metric_value(metrics, "CO2", default=0.0)
-    paper_score = _metric_value(metrics, "PaperScore", "paper_score", "score", default=v72_validation_score(metrics))
+    paper_score = _metric_value(metrics, "PaperScore", "paper_score", "score", default=float("nan"))
+    if not np.isfinite(paper_score):
+        paper_score = v72_validation_score(metrics)
     carbon_excess = _metric_value(metrics, "CarbonExcess", default=0.0)
     gsaom_corr = _metric_value(metrics, "MeanGSAOMCorrectionMagnitude", default=0.0)
     gsaom_proj = _metric_value(metrics, "GSAOMProjectionActiveRatio", default=0.0)
@@ -136,9 +141,11 @@ def feasibility_first_checkpoint_score(metrics: Dict[str, Any],
 
 def score_of(metrics: Dict[str, Any],
              thresholds: Optional[FeasibilityThresholds] = None,
-             per_seed: Optional[List[Dict[str, Any]]] = None) -> float:
+             per_seed: Optional[List[Dict[str, Any]]] = None,
+             *,
+             feasibility: Optional[Dict[str, float]] = None) -> float:
     """Public checkpoint-selection score used by all trained algorithms."""
-    return feasibility_first_checkpoint_score(metrics, thresholds, per_seed)
+    return feasibility_first_checkpoint_score(metrics, thresholds, per_seed, feasibility=feasibility)
 
 def validate_agent_v72(agent: Any, seed: int, lyapunov_enabled: bool,
                        ly_safety_layer: bool,
@@ -175,8 +182,9 @@ def validation_summary(vals):
         if nums:
             out[k] = round(float(np.mean(nums)), 6)
     out["v72_score"] = v72_validation_score(out)
-    out.update(checkpoint_feasibility_metrics(out, None, vals))
-    out["CheckpointScore"] = feasibility_first_checkpoint_score(out, None, vals)
+    feas = checkpoint_feasibility_metrics(out, None, vals)
+    out.update(feas)
+    out["CheckpointScore"] = feasibility_first_checkpoint_score(out, None, vals, feasibility=feas)
     out["score"] = out["CheckpointScore"]
     out["SelectionProtocol"] = "feasibility_first_v1"
     out["PaperScore"] = out.get("PaperScore", 0.0)
@@ -252,9 +260,10 @@ class CheckpointSelection:
 
     def consider(self, agent, episode, validation, per_seed, same):
         validation = dict(validation, CheckpointEpisode=episode)
-        same = dict(same, **checkpoint_feasibility_metrics(same), CheckpointEpisode=episode)
+        same_feas = checkpoint_feasibility_metrics(same)
+        same = dict(same, **same_feas, CheckpointEpisode=episode)
         val_score = score_of(validation, per_seed=per_seed)
-        same_score = feasibility_first_checkpoint_score(same)
+        same_score = feasibility_first_checkpoint_score(same, feasibility=same_feas)
         if self.save:
             self.same.consider(agent, same_score, dict(same, CheckpointSelectionMode="same_seed"), True)
             self.validation.consider(agent, val_score, dict(validation, CheckpointSelectionMode="validation_3seed"), True)
@@ -263,16 +272,26 @@ class CheckpointSelection:
         self.last = selected
         return selected, _PROTOCOLS[self.mode]
 
-    def finish(self, agent):
-        if self.save and self.last is not None:
-            try:
-                save_checkpoint(agent, self.last_path, self.last["CheckpointEpisode"],
-                                dict(self.last, CheckpointSelectionMode="last"))
-                self.last_saved = str(self.last_path)
-            except Exception:
-                note_failure(None, "save_last_checkpoint")
-            if self.best.saved_path:
-                load_checkpoint(agent, self.best.path)
+    def finish(self, agent) -> bool:
+        """落盘最后一个检查点并恢复最优权重。
+
+        返回 True 表示 agent 被换成了更早回合的权重（最终指标必须重新 rollout）；
+        返回 False 表示恢复的就是刚评估过的那份权重，指标可以直接复用。
+        """
+        if not (self.save and self.last is not None):
+            return False
+        try:
+            save_checkpoint(agent, self.last_path, self.last["CheckpointEpisode"],
+                            dict(self.last, CheckpointSelectionMode="last"))
+            self.last_saved = str(self.last_path)
+        except Exception:
+            note_failure(None, "save_last_checkpoint")
+        if not self.best.saved_path:
+            return False
+        best_episode = (self.best.metrics or {}).get("CheckpointEpisode")
+        replaced = best_episode != self.last["CheckpointEpisode"]
+        load_checkpoint(agent, self.best.path)
+        return replaced
 
     def summary(self, log_path):
         return dict(BestValidationScore=self.best.reported_score(), CheckpointSelectionMode=self.mode,

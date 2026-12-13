@@ -1,6 +1,9 @@
 """训练探索、确定性验证、最终报告分别记录。这里只做指标转换。"""
 from __future__ import annotations
 
+from parkies.metrics.compute.safety import violation_fom
+from parkies.metrics.schema import FeasibilityThresholds
+
 from .checkpoint import checkpoint_feasibility_metrics, feasibility_first_checkpoint_score
 from .evaluate import compute_metrics
 
@@ -8,8 +11,9 @@ from .evaluate import compute_metrics
 def episode_row(method, seed, episode, env, traj):
     """图 4-5 只画每回合的净成本和约束违约。"""
     m = compute_metrics(traj, env.cfg, env)
+    # 只入表的两个量：净成本与归一化违约总量（其余可行标志不进曲线表）。
     return dict(method=method, seed=seed, episode=episode, NetCost=m["NetCost"],
-                CheckpointViolationFOM=checkpoint_feasibility_metrics(m)["CheckpointViolationFOM"])
+                CheckpointViolationFOM=violation_fom(m, FeasibilityThresholds()))
 
 
 def _agent_settings(agent):
@@ -26,8 +30,9 @@ def validation_row(method, label, seed, agent, selection, protocol):
 
 
 def final_report(method, label, seed, episodes, elapsed, agent, metrics, checkpoints, log_path):
-    metrics.update(checkpoint_feasibility_metrics(metrics))
-    metrics["FinalCheckpointScore"] = feasibility_first_checkpoint_score(metrics)
+    feas = checkpoint_feasibility_metrics(metrics)
+    metrics.update(feas)
+    metrics["FinalCheckpointScore"] = feasibility_first_checkpoint_score(metrics, feasibility=feas)
     metrics.update(checkpoints.summary(log_path))
     best = checkpoints.best.metrics or metrics
     for key in ("CheckpointEpisode", "CheckpointOverallFeasible", "CheckpointViolationFOM",

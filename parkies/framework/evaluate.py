@@ -8,7 +8,6 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from parkies.core.numeric import vec_str
 from parkies.framework.policies import (
     apply_action_experiment_constraints,
     mpc_policy,
@@ -20,16 +19,16 @@ from parkies.metrics.compute import compute_paper_metrics as compute_metrics
 from parkies.model.env import ParkIESEnv
 
 
-def action_row(info, t, dt, raw, action, *, actor):
-    """学习策略评估和非学习基线使用一致的时间与动作列。"""
-    row = dict(info, t=t, dt_hours=dt, hour=t * dt)
-    row["actor_raw_action" if actor else "policy_raw_action"] = vec_str(raw)
-    row["env_input_action"] = vec_str(action)
-    row["action"] = row["env_input_action"]
-    return row
+def action_row(info, t, dt):
+    """学习策略评估和非学习基线使用一致的时间列。
+
+    动作本身已由环境写进 info（raw_action / coord_action / executed_action），
+    框架不再重复拼接动作字符串。
+    """
+    return dict(info, t=t, dt_hours=dt, hour=t * dt)
 
 
-def _rollout(env, decide, *, actor, include_actions):
+def _rollout(env, decide, *, include_actions):
     """只在测量决策延迟时计入推理和动作约束，环境状态推进单独执行。"""
     state = env.reset()
     traj = []
@@ -39,7 +38,7 @@ def _rollout(env, decide, *, actor, include_actions):
         action = apply_action_experiment_constraints(raw, env)
         elapsed = (time.perf_counter() - start) * 1000.
         state, _, done, info = env.step(action)
-        row = action_row(info, t, env.cfg.dt, raw, action, actor=actor)
+        row = action_row(info, t, env.cfg.dt)
         row["decision_time_ms"] = elapsed
         if include_actions:
             row.update({f"a{j}": float(v) for j, v in enumerate(np.asarray(action).reshape(-1))})
@@ -50,12 +49,12 @@ def _rollout(env, decide, *, actor, include_actions):
 
 
 def rollout_agent(env: ParkIESEnv, agent: Any, include_actions: bool = False) -> List[Dict[str, Any]]:
-    return _rollout(env, lambda s, e, t: agent.act(s, explore=False), actor=True, include_actions=include_actions)
+    return _rollout(env, lambda s, e, t: agent.act(s, explore=False), include_actions=include_actions)
 
 
 def rollout_policy(env: ParkIESEnv, policy_fn: Callable, include_actions: bool = False) -> List[Dict[str, Any]]:
     return _rollout(env, lambda s, e, t: np.asarray(policy_fn(s, e, t), dtype=float),
-                    actor=False, include_actions=include_actions)
+                    include_actions=include_actions)
 
 
 def evaluate_baseline_policy(

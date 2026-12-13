@@ -24,7 +24,7 @@ def _run_episode(agent, episode, env):
     """每一步先执行环境，再入池并更新。回合汇总直接读取环境诊断。"""
     state = env.reset()
     agent.set_episode(episode)
-    reward_sum, trajectory = 0., []
+    trajectory = []
     for _ in range(env.cfg.horizon):
         raw = agent.random_action() if episode < WARMUP_EPISODES else agent.act(state, explore=True)
         raw = np.asarray(raw, dtype=float)
@@ -34,12 +34,11 @@ def _run_episode(agent, episode, env):
         agent.push(state, action, reward, next_state, done, info.get("d_components"), meta=meta)
         agent.update()
         trajectory.append(info)
-        reward_sum += float(reward)
         state = next_state
         if done:
             break
     agent.decay_noise()
-    return trajectory, reward_sum
+    return trajectory
 
 
 def train_agent_final(
@@ -72,10 +71,11 @@ def train_agent_final(
     agent = build_agent(method, cfg, cfg.state_dim, device=device)
     start = time.time()
     train_log, eval_log = [], []
+    same: Optional[Dict[str, Any]] = None
     for ep in range(episodes):
         if ep:
             _, env = make_env(seed + ep * 17, *settings)
-        trajectory, _ = _run_episode(agent, ep, env)
+        trajectory = _run_episode(agent, ep, env)
         if record_curve:
             train_log.append(episode_row(method, seed, ep + 1, env, trajectory))
         if (ep + 1) % eval_every == 0 or ep + 1 == episodes:
@@ -87,9 +87,10 @@ def train_agent_final(
                   f"mode={checkpoints.mode} feasible={selected['CheckpointOverallFeasible']:.2f} "
                   f"cost={selected.get('NetCost', 0):.1f}", flush=True)
 
-    checkpoints.finish(agent)
+    replaced = checkpoints.finish(agent)
     if record_curve:
         write_rows_csv(log_path, train_log, CURVE_COLUMNS)
-    metrics = final_same_seed_metrics(agent, seed, *settings)
+    # 最优检查点就是刚评估过的那一份时，恢复权重不改变策略，同种子指标直接复用。
+    metrics = dict(same) if same is not None and not replaced else final_same_seed_metrics(agent, seed, *settings)
     result = final_report(method, label, seed, episodes, time.time() - start, agent, metrics, checkpoints, log_path)
     return agent, cfg, result, eval_log, checkpoints.best.path
