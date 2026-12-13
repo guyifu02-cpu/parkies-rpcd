@@ -79,10 +79,13 @@ def _trained(m, repo: Path, seed: int, episodes: int, step_minutes: int):
         if json.loads(marker.read_text(encoding="utf-8")).get("episodes") == episodes:
             agent.load(best)
             return agent, best
-    _, _, _, _, best = train_agent_final(
+    # 训练返回的 agent 已经恢复最优权重，但仍显式 load 一次：缓存命中与未命中
+    # 必须用完全相同的权重，否则 RL 行会随缓存状态变化（曾经因此评估到未训练网络）。
+    agent, _, _, _, best = train_agent_final(
         "lyddpg", seed, episodes, out, eval_every=max(1, min(25, episodes)),
         cfg_overrides=_scene(m, seed, step_minutes), device="cpu",
         record_curve=False, validation_scenes=(1001, 1002, 1003))
+    agent.load(best)
     marker.write_text(json.dumps({"episodes": episodes, "step_minutes": step_minutes}), encoding="utf-8")
     return agent, best
 
@@ -96,12 +99,27 @@ def _metrics_of(m, env, policy):
     return metrics
 
 
+def _pattern(m, vector):
+    """方向性固定预算：六个通道分别给固定值，用来在 coord-off 下仍有净方向。"""
+    array = m["np"].asarray(vector, dtype=float)
+    return lambda state, env, t: array.copy()
+
+
+# 六维常数预算的净预算恒为 0（充=放），关闭协调器后 direct_budgets 只看净预算，
+# 三档会退化成完全相同的基线；方向性模式才能给出有净方向的固定预算对照。
+DIRECTIONAL = {"fixed-ch": (1., 0., 1., 0., 1., 0.), "fixed-dis": (0., 1., 0., 1., 0., 1.)}
+
+
 def run_metrics(m, repo: Path, args) -> dict:
     """固定预算与学习策略在同一天的对照。"""
     rows = []
     policies = []
     for value in args.budgets:
         policies.append((f"fixed{value:g}", _fixed(m, value)))
+    # 只有聚合六维动作才有"净方向"的意义；逐设备布局下常数向量没有可比性。
+    probe_cfg, _ = _env(m, args.test_seeds[0], args.step_minutes)
+    if int(probe_cfg.action_dim) == 6 and bool(probe_cfg.aggregate_resource_action):
+        policies += [(name, _pattern(m, vec)) for name, vec in DIRECTIONAL.items()]
     policies += [("rule", m["rule_policy"]), ("purelyap", m["purelyap_policy"])]
     for seed in args.seeds:
         agent, best = _trained(m, repo, seed, args.episodes, args.step_minutes)
