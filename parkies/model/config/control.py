@@ -105,7 +105,6 @@ class SafetyConfig:
     gsaom_carbon_trim_bes: bool = True
     gsaom_carbon_path_strict: bool = False
     gsaom_ev_guard_enabled: bool = True
-    gsaom_ev_guard_charge_margin_kwh: float = 0.0
     gsaom_bes_guard_enabled: bool = True
     gsaom_bes_guard_margin_kwh: float = 0.0
     gsaom_hvac_guard_enabled: bool = True

@@ -169,6 +169,8 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     3. 安全投影与诊断记录
     输出：投影后的 EV 动作
 
+    服务需求与 V2G 余量直接读 EVControlState 的统一边界派生量，不再自行
+    重算离站目标，否则安全层会成为第三条服务规则。
     """
     cfg = env.cfg
     n = int(getattr(env.ev, "n_types", 0))
@@ -197,9 +199,8 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     trig_by = np.zeros(n, dtype=float)
     dep_by = np.zeros(n, dtype=float) - 1.0
     dt = float(cfg.dt)
-    eta_ch = float(getattr(env.ev, "eta_ch", 1.0))
     eta_dis = float(getattr(env.ev, "eta_dis", 1.0))
-    margin_kwh = float(cfg.gsaom_ev_guard_charge_margin_kwh)
+    eps_kw = float(cfg.gsaom_ev_guard_eps_kw)
     try:
         states = states if states is not None else env.ev_ctrl.all_states(env, int(t))
     except Exception:
@@ -213,14 +214,11 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
                 continue
             dep_by[i] = t + st.connected_slots - 1
             p_ch, p_dis = st.p_ch, st.p_dis
-            margin_e = st.departure_margin(margin_kwh)
-            required_kw = st.required_kw(eta_ch, dt, -margin_e)
-            req_kw_by[i] = float(required_kw)
+            required_kw = float(st.urgent_kw)
+            req_kw_by[i] = required_kw
             a0 = float(actions[i])
-            if required_kw > float(cfg.gsaom_ev_guard_eps_kw):
-                # Current action must be charging, not V2G.  Otherwise the
-                # next departure can fail even if the old urgent must-charge
-                # lower bound is satisfied.
+            if required_kw > eps_kw:
+                # 当前动作必须是充电：截止缺口下 V2G 意图直接翻转为充电。
                 old_ch = max(a0, 0.0) * p_ch
                 old_dis = max(-a0, 0.0) * p_dis
                 new_ch = max(old_ch, required_kw)
@@ -230,11 +228,10 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
                 trig_by[i] = 1.0
                 continue
 
-            # If there is no required current charge, still cap V2G so the
-            # EV can recover before the next departure after the discharge.
-            margin_by[i] = float(margin_e)
+            # 无当前强制充电时，V2G 不得超过统一边界给出的可放余量。
+            margin_by[i] = float(st.v2g_margin)
             if a0 < 0.0:
-                max_dis_kw = max(0.0, margin_e) * eta_dis / max(dt, 1e-9)
+                max_dis_kw = max(0.0, float(st.v2g_margin)) * eta_dis / max(dt, 1e-9)
                 max_dis_norm = float(np.clip(max_dis_kw / max(p_dis, 1e-9), 0.0, 1.0))
                 if abs(a0) > max_dis_norm:
                     old_dis = abs(a0) * p_dis

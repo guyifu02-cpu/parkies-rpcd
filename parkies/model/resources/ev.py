@@ -9,7 +9,7 @@ from parkies.model.config.protocol import queue_coefficients
 from parkies.core.numeric import clip as _clip, quantile as _quantile
 from parkies.model.resources import hvac as _hvac_res
 from parkies.model.resources.ev_state import (
-    EVControlState, MobilityProfile, RecoveryWindow, VehicleState, compute_state, connected_slots, project_ratio,
+    EVControlState, MobilityProfile, RecoveryWindow, VehicleState, compute_state, project_ratio,
 )
 
 
@@ -19,11 +19,9 @@ def _ev_enabled(env) -> bool:
 
 
 def _ev_must_charge_power(env, t: int, states=None) -> float:
-    """RPCD 只计入截止硬缺口，不计入临近离站的软服务裕度。"""
+    """RPCD 只计入统一边界给出的截止硬缺口，不计入可恢复的服务裕度。"""
     states = states if states is not None else env.ev_ctrl.all_states(env, t)
-    return float(sum(st.required_kw(env.ev.eta_ch, env.cfg.dt, st.deadline_deficit)
-                     for st in states
-                     if st.deadline_deficit > 1e-6))
+    return float(sum(st.urgent_kw for st in states if st.urgent_deficit > 1e-6))
 
 
 def _ev_must_charge_power_by_type(env, t: int, states=None):
@@ -50,13 +48,6 @@ def _ev_grid_headroom(env, t: int) -> float:
     cap = env._grid_import_cap(k) - float(cfg.ev_recover_headroom_reserve)
     inflexible_import = max(0.0, base + hvac - pv - wt)
     return float(max(0.0, cap - inflexible_import))
-
-
-def _ev_next_departure_slot(env, i: int, t: int) -> int | None:
-    """返回本次连续接入的末步。已有状态快照时直接复用 connected_slots。"""
-    t = max(0, min(int(t), env.cfg.horizon - 1))
-    slots = connected_slots(env.ev_avail[i, t:])
-    return t + slots - 1 if slots else None
 
 
 def _recovery_window(env, t: int) -> RecoveryWindow:
@@ -189,9 +180,6 @@ class EVController:
         must_p = st.urgent_kw
         if must_p > 1e-6:
             return _clip(max(0.30, must_p / max(st.p_ch, 1e-6)), 0.0, 1.0), st, {"reason": "urgent_deadline"}
-        if st.soc < st.reserve:
-            strength = (st.reserve - st.soc) / max(env.ev.eta_ch * cfg.dt * st.p_ch, 1e-6)
-            return _clip(max(0.25, strength), 0.0, 1.0), st, {"reason": "reserve"}
 
         low_price = price <= price_low
         high_price = price >= price_high

@@ -17,10 +17,18 @@ def test_ev_snapshot_uses_only_contiguous_window(dt):
             plugged = env.ev_avail[i, t:]
             stops = np.flatnonzero(~plugged)
             assert st.connected_slots == (stops[0] if len(stops) else len(plugged))
-            assert required[i] == st.required_kw(env.ev.eta_ch, dt, st.urgent_deficit)
-            recover = max(0, st.connected_slots - 1) * st.p_ch * env.ev.eta_ch * dt
-            assert st.departure_margin(1.) == pytest.approx(st.soc + recover - st.target - 1.)
+            # 强制充电量只有一个来源：统一边界的截止缺口。
+            assert required[i] == pytest.approx(st.urgent_kw)
             assert st.flexible_soc == max(0., st.soc - st.v2g_safe_floor)
+            assert st.v2g_margin == max(0., st.soc - st.v2g_safe_floor)
+            assert st.deadline_deficit == pytest.approx(max(0., st.v2g_safe_floor - st.soc))
+            assert st.urgent_deficit == pytest.approx(st.deadline_deficit)
+            assert st.laxity == pytest.approx(st.deadline_recover - st.need)
+            assert st.recoverability_pressure == pytest.approx(st.deadline_deficit / st.cap)
+            if st.available:
+                # 本次离站前可恢复能量只来自当前连续接入窗口，不跨离站后的再接入。
+                raw_window = max(0, st.connected_slots - 1) * st.p_ch * env.ev.eta_ch * dt
+                assert 0.0 <= st.deadline_recover <= raw_window + 1e-9
 
 
 def test_return_after_departure_not_in_current_window():

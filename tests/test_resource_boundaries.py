@@ -72,14 +72,28 @@ def test_ev_state_without_campus_distinguishes_trip_and_departure():
     before = ev.EVController.compute_state(v, MobilityProfile(available, drive), window, cfg)
     after = ev.EVController.compute_state(v, MobilityProfile(available, drive, True), window, cfg)
     assert before.future_recover == 22.5
-    assert before.deadline_recover == 18.0
+    # 离站前可恢复能量只取当前窗口、按共享电网余量折算，并扣 recover_margin(0.5 kWh)。
+    assert before.deadline_recover == pytest.approx(4.0)
     assert before.future_drive == 6.0 and after.future_drive == 3.0
     assert before.target == 64.0 and after.target == 61.0
-    assert before.deadline_deficit == 16.0
-    assert project_ratio(before, -1.0, "full", cfg, 1.0, 0.9, 0.9) == 16.0 / 18.0
+    assert before.need == pytest.approx(34.0)
+    assert before.deadline_deficit == pytest.approx(30.0)
+    assert before.laxity == pytest.approx(before.deadline_recover - before.need)
+    assert before.recoverability_pressure == pytest.approx(before.deadline_deficit / before.cap)
+    assert before.v2g_safe_floor == pytest.approx(60.0)
+    assert before.v2g_margin == 0.0
+    assert project_ratio(before, -1.0, "full", cfg, 1.0, 0.9, 0.9) == pytest.approx(1.0)
     cfg.ev_grid_headroom_recover = False
     free = ev.EVController.compute_state(v, MobilityProfile(available, drive), RecoveryWindow(1.0, 0.9), cfg)
     assert free.future_recover == 36.0
+    assert free.deadline_recover == pytest.approx(17.5)
+    # 总开关关闭时只保护物理下限，这是原始基线协议。
+    baseline_cfg = EVConfig(ev_enabled=True, ev_deadline_recoverability_guard=False)
+    baseline = ev.EVController.compute_state(v, MobilityProfile(available, drive), window, baseline_cfg)
+    assert baseline.v2g_safe_floor == pytest.approx(13.0)
+    assert baseline.deadline_deficit == 0.0
+    assert baseline.urgent_kw == 0.0
+    assert baseline.need == pytest.approx(34.0)
 
 
 def test_recovery_forecast_is_shared_only_inside_one_snapshot(monkeypatch):
@@ -101,7 +115,8 @@ def test_recovery_forecast_is_shared_only_inside_one_snapshot(monkeypatch):
     updated = env.ev_ctrl.all_states(env, 0, after_step=True)
     assert calls == list(range(2, cfg.horizon))
     assert updated[0].soc == initial[0].soc + 1.0
-    assert updated[0].current_window_recover == 0.0
+    # 下一时段已离站：本次离站前的可恢复窗口为空，不再计离站后的再接入。
+    assert updated[0].deadline_recover == 0.0
 
 
 def test_bes_transition_and_terminal_band_without_campus():
