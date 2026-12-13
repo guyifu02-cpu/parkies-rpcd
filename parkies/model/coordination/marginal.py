@@ -1,4 +1,10 @@
-"""边际协调器与物理动作适配器。由 dispatch 按配置互斥选择。"""
+"""边际协调器与物理动作适配器。由 dispatch 按配置互斥选择。
+
+职责契约：Actor 给出六维功率预算（方向 + 幅度），包络给出物理可行域；
+协调器只在预算内按“紧迫度 × 剩余预算份额”排序并执行物理投影，不再用
+价格/碳/收益门槛改变方向或清零预算。可行性裁剪（共享电网容量、强制充电
+保护、BES 终端恢复）保留在 physical_adapter，属于约束而非经济决策。
+"""
 
 from __future__ import annotations
 
@@ -7,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from parkies.model.coordination import ev_bids, v2g
+from parkies.model.coordination import ev_bids
 from parkies.model.resources import bes as _bes_res
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
@@ -15,17 +21,22 @@ from parkies.model.coordination.signals import build_signals as _build_signals
 
 
 class CandidateCollector:
-    """单向请求按边际价值排序，双向冲突才用经济门槛仲裁。"""
+    """候选池：只保留有物理功率余量的请求，按“紧迫度 × 预算份额”排序。
 
-    def __init__(self, cfg: Any, *, directed=()):
-        self.directed = directed
+    没有经济门槛：紧迫度为 0 的候选也会保留，预算按序用满。这样协调器不会
+    因为价格/碳/收益判断丢弃 Actor 的请求，方向与幅度都归 Actor。
+    """
+
+    def __init__(self, cfg: Any = None):
         self.items: List[Dict[str, Any]] = []
-        self.threshold = float(cfg.mv_low_positive_threshold)
 
-    def add(self, kind: str, idx: int, direction: str, mv: float, pmax: float, group: Optional[str] = None) -> None:
-        if pmax > 1e-9 and (kind in self.directed or float(mv) > self.threshold):
+    def add(self, kind: str, idx: int, direction: str, priority: float,
+            pmax: float, group: Optional[str] = None) -> None:
+        # 唯一过滤条件是可执行功率；priority 只决定顺序，不决定是否执行。
+        if float(pmax) > 1e-9:
             self.items.append(
-                {"kind": kind, "idx": idx, "dir": direction, "mv": float(mv), "pmax": float(pmax), "group": group}
+                {"kind": kind, "idx": idx, "dir": direction, "priority": float(priority),
+                 "pmax": float(pmax), "group": group}
             )
 
     def __len__(self) -> int:
@@ -68,11 +79,12 @@ def _allocate_ev(i, charge, used, states, actions, ch, dis, must, diag):
     return True
 
 
-def _allocate_hvac(env, t, signal, envlp, hp, cluster, charge, amount):
+def _allocate_hvac(env, t, envlp, hp, cluster, charge, amount):
+    """簇内按 ESOC 一致性权重分摊；这里只做物理分配，不读任何经济信号。"""
     limits = envlp.hvac_ch_max_by_building if charge else envlp.hvac_dis_max_by_building
     potential = np.where(env.cl == cluster, np.asarray(limits, dtype=float), 0.0)
     mode = "charge" if charge else "discharge"
-    return _hvac_res._apply_hvac_weighted_delta(env, hp, potential, amount, mode, t, signal)
+    return _hvac_res._apply_hvac_weighted_delta(env, hp, potential, amount, mode, t)
 
 
 def allocate(
@@ -83,7 +95,6 @@ def allocate(
     envlp,
     ev_states,
     t,
-    signal,
     hp,
     bc,
     bd,
@@ -94,13 +105,11 @@ def allocate(
     p_net,
     group_left,
     diag,
-    renewable_score=None,
-    qC_norm=None,
 ):
-    """稳定降序分配。各设备预算独立，净负荷过零不应截断其他资源的请求。"""
+    """按 priority 稳定降序分配。只受预算、物理互斥与净负荷可行性约束。"""
     diag["mv_candidate_count"] = len(candidates)
     storage_discharging = bd > 0
-    for c in sorted(candidates, key=lambda item: item["mv"], reverse=True):
+    for c in sorted(candidates, key=lambda item: item["priority"], reverse=True):
         group = c.get("group")
         if group and group_left.get(group, 0.0) <= 1e-9:
             continue
@@ -113,7 +122,7 @@ def allocate(
         if used <= 1e-9:
             continue
         if kind == "hvac":
-            hp, used = _allocate_hvac(env, t, signal, envlp, hp, int(c["idx"]), charge, used)
+            hp, used = _allocate_hvac(env, t, envlp, hp, int(c["idx"]), charge, used)
             if used <= 1e-9:
                 continue
             if not charge:
@@ -236,16 +245,11 @@ def resource_budgets(cfg, intent, envlp):
     return budgets
 
 
-def _build_candidates(cfg, soc, sig, envlp, intent, budgets, ev_states, must):
-    # 同分时由插入顺序决定优先级，先 HVAC、再 BES、最后 EV。
-    # 聚合策略已确定 HVAC、BES 的方向。EV 由同一车型的充放互斥和经济门槛约束。
-    directed = {"ev"}
-    for kind in ("hvac", "bes"):
-        if min(budgets[kind + "_ch"], budgets[kind + "_dis"]) <= 0:
-            directed.add(kind)
-    cand = CandidateCollector(cfg, directed=directed)
-    _hvac_res.add_candidates(cand, cfg, sig, envlp, intent, budgets["hvac_ch"], budgets["hvac_dis"])
-    _bes_res.add_candidates(cand, cfg, soc, sig, envlp, intent, budgets["bes_ch"], budgets["bes_dis"])
+def _build_candidates(cfg, soc, envlp, budgets, ev_states, must):
+    """六个动作维度各自成组；同分时按插入顺序 HVAC → BES → EV 稳定排序。"""
+    cand = CandidateCollector(cfg)
+    _hvac_res.add_candidates(cand, envlp, budgets["hvac_ch"], budgets["hvac_dis"])
+    _bes_res.add_candidates(cand, cfg, soc, envlp, budgets["bes_ch"], budgets["bes_dis"])
     ev_bids.add_candidates(cand, envlp, budgets, ev_states, must)
     return cand.items
 
@@ -282,7 +286,7 @@ def marginal_algorithm(
     envelope=None,
     ev_states=None,
 ):
-    """先满足强制充电，再按统一边际价值排序、分配并投影到可行域。"""
+    """先满足强制充电，再按紧迫度排序分配预算，最后投影到可行域。"""
     cfg = env.cfg
     hp = np.asarray(hp, dtype=float).copy()
     ev_states = env.ev_ctrl.all_states(env, t) if ev_states is None else ev_states
@@ -310,17 +314,15 @@ def marginal_algorithm(
     if bc > 0:
         budgets["bes_ch"] = max(0., budgets["bes_ch"] - bc)
         budgets["bes_dis"] = 0.
-    if budgets["ev_v2g"] > 0 and v2g.cycle_margin(cfg, t, env.data["price"]) <= 0:
-        budgets["ev_v2g"] = 0.
-    candidates = _build_candidates(cfg, env.soc, sig, envlp, intent, budgets, ev_states, must)
-    # 初始净负荷 sig.p_net0 已含强制充电量。
+    # V2G 是否划算由 Actor 通过状态与奖励学习；协调器不设收益门槛。
+    candidates = _build_candidates(cfg, env.soc, envlp, budgets, ev_states, must)
+    # 只从信号层取净负荷物理平衡 p_net0（已含强制充电量），R/P/C/D 不参与决策。
     hp, bc, bd, ev_actions, _, _, diag = allocate(
         candidates,
         env=env,
         envlp=envlp,
         ev_states=ev_states,
         t=t,
-        signal=signal,
         hp=hp,
         bc=bc,
         bd=bd,

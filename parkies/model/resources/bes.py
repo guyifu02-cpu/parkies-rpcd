@@ -90,39 +90,23 @@ def step(env, bc: float, bd: float, charge_mu: float, mu: float):
     return soc_pre, be, carbon_saving
 
 
-def add_candidates(cand, cfg, soc: float, sig, envlp, intent,
-                   bes_ch_budget: float, bes_dis_budget: float) -> None:
-    """单电池单向预算无须再次做经济决策。仅双向竞争时按边际价值仲裁。
+def add_candidates(cand, cfg, soc: float, envlp, bes_ch_budget: float, bes_dis_budget: float) -> None:
+    """按 SOC 相对参考点的缺口/盈余排方向；方向和幅度都来自 Actor 预算。
 
-    除共享信号外，还计入 SOC 相对参考的缺口/充盈、BES 的碳价值，
-    以及切换损耗（充放切换的固定代价）。
-
-    注意：恢复队列影子价 qB 在充/放两侧必须异号（充侧 +w*qB、放侧 -w*qB）。
-    同号时二选一的比较会把该项精确抵消，队列影子价永远到不了资源层。
+    紧迫度只用物理量：低于参考点越少电越需要补，高于参考点越多电越适合放。
+    电价、碳强度与队列影子价不参与排序——经济取舍由 Actor 通过预算与奖励学习。
+    排序键 = 紧迫度 × 剩余预算份额，份额 = 本方向预算 ÷ 额定功率。
     """
     if max(bes_ch_budget, bes_dis_budget) <= 0:
         return
-    soc_norm = float((float(soc) - float(cfg.bes_soc_min))
-                     / max(float(cfg.bes_soc_max) - float(cfg.bes_soc_min), 1e-6))
-    soc_gap = max(0.0, (float(cfg.bes_soc_ref) - float(soc)) / max(float(cfg.bes_capacity), 1.0))
-    bes_mv_ch = (float(cfg.mv_lowcarbon_w) * sig.lowcarbon
-                 + float(cfg.mv_renewable_w) * sig.renewable
-                 + 0.45 * soc_gap
-                 + float(cfg.mv_energy_balance_gain) * sig.surplus
-                 + float(cfg.mv_bes_q_w) * sig.qB
-                 - float(cfg.mv_qc_w) * sig.qC * sig.mu_norm
-                 - float(cfg.mv_sat_w) * soc_norm
-                 + float(cfg.mv_action_bias) * float(intent.get("bes_ch", 0.0))) if bes_ch_budget > 0 else -np.inf
-    bes_mv_dis = (float(cfg.mv_highcarbon_w) * sig.highcarbon
-                  + float(cfg.mv_price_w) * sig.price
-                  + float(cfg.mv_qc_w) * sig.qC
-                  + float(cfg.mv_bes_carbon_w) * float(envlp.bes_carbon_value)
-                  + float(cfg.mv_energy_balance_gain) * sig.scarcity
-                  - float(cfg.mv_bes_q_w) * sig.qB
-                  - 0.10 * float(cfg.bes_switch_w)
-                  - float(cfg.mv_depletion_w) * (1.0 - soc_norm)
-                  + float(cfg.mv_action_bias) * float(intent.get("bes_dis", 0.0))) if bes_dis_budget > 0 else -np.inf
-    if bes_mv_ch >= bes_mv_dis:
-        cand.add("bes", 0, "ch", bes_mv_ch, min(float(envlp.bes_ch_max), bes_ch_budget), "bes_ch")
+    capacity = max(float(cfg.bes_capacity), 1.0)
+    ref = float(cfg.bes_soc_ref)
+    p_max = max(float(cfg.bes_p_max), 1e-9)
+    gap_ch = max(0.0, ref - float(soc)) / capacity
+    gap_dis = max(0.0, float(soc) - ref) / capacity
+    priority_ch = gap_ch * (float(bes_ch_budget) / p_max) if bes_ch_budget > 0 else -np.inf
+    priority_dis = gap_dis * (float(bes_dis_budget) / p_max) if bes_dis_budget > 0 else -np.inf
+    if priority_ch >= priority_dis:
+        cand.add("bes", 0, "ch", priority_ch, min(float(envlp.bes_ch_max), float(bes_ch_budget)), "bes_ch")
     else:
-        cand.add("bes", 0, "dis", bes_mv_dis, min(float(envlp.bes_dis_max), bes_dis_budget), "bes_dis")
+        cand.add("bes", 0, "dis", priority_dis, min(float(envlp.bes_dis_max), float(bes_dis_budget)), "bes_dis")

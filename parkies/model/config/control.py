@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(slots=True)
 class RPCDConfig:
-    """信号、资源协调与边际价值。"""
+    """信号、资源协调与通信预算。"""
 
     marginal_ges_coord_enabled: bool = True
     renewable_high_quantile: float = 0.70
@@ -16,16 +16,11 @@ class RPCDConfig:
     rpcd_net_renewable_enabled: bool = True
     renewable_net_margin_tol: float = 0.05
     unified_ges_coord_enabled: bool = True
-    unified_coord_strength: float = 0.65
-    coord_hvac_enabled: bool = True
-    coord_hvac_max_adjust_ratio: float = 0.22
-    coord_hvac_keepaway_margin: float = 0.03
     ges_bes_recover_margin_frac: float = 0.0
     coord_qc_norm: float = 500.0
     coord_qt_norm: float = 20.0
     coord_qb_norm: float = 80.0
     coord_qev_norm: float = 80.0
-    mv_action_bias: float = 0.35
     rpcd_carbon_queue_warm_start: float = 0.0
     rpcd_carbon_queue_daily_margin: float = 0.0
     renewable_low_quantile: float = 0.30
@@ -33,23 +28,6 @@ class RPCDConfig:
     renewable_discharge_weight: float = 0.18
     renewable_curtail_penalty: float = 0.80
     fwd_coeff_base: float = 0.55
-    coord_hvac_charge_gain: float = 0.18
-    coord_hvac_release_gain: float = 0.22
-    coord_hvac_scarcity_release_gain: float = 0.28
-    coord_hvac_surplus_absorb_gain: float = 0.20
-    ges_envelope_respect_esoc_target: bool = True
-    mv_energy_balance_gain: float = 0.55
-    mv_lowcarbon_w: float = 0.75
-    mv_highcarbon_w: float = 0.75
-    mv_renewable_w: float = 0.55
-    mv_price_w: float = 0.40
-    mv_qc_w: float = 0.45
-    mv_hvac_q_w: float = 0.65
-    mv_bes_q_w: float = 0.75
-    mv_sat_w: float = 0.55
-    mv_depletion_w: float = 0.60
-    mv_bes_carbon_w: float = 1.20
-    mv_low_positive_threshold: float = 0.02
 
 
 @dataclass(slots=True)

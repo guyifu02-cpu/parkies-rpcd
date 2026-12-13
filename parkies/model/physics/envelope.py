@@ -141,7 +141,7 @@ class GeneralizedStorageEnvelope:
                 tmin, tmax = env.ges.comfort_bounds(env, t)
                 esoc_b = env.ges.hvac_esoc(env.temp, tmin, tmax)
                 esoc_c = env.ges.cluster_mean(env, esoc_b)
-                target_c = env.ges.hvac_esoc_targets(env, t, signal)
+                target_c = env.ges.hvac_esoc_targets(env, t)
                 hr_lo, hr_hi = _hvac.ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
                 p_lo = hr_lo * pmax
                 p_hi = hr_hi * pmax
@@ -149,19 +149,6 @@ class GeneralizedStorageEnvelope:
                 ch = np.maximum(p_hi - hp_clip, 0.0)
                 dis = np.maximum(hp_clip - p_lo, 0.0)
 
-                # Dispatch envelope: optionally respect ESOC target/deadband so
-                # the coordinator does not over-charge an already cold cluster or
-                # release a cluster that is already short of thermal storage.
-                if bool(cfg.ges_envelope_respect_esoc_target):
-                    deadband = float(cfg.hvac_esoc_deadband)
-                    for ci in range(len(esoc_c)):
-                        mask = (env.cl == ci)
-                        if np.sum(mask) == 0:
-                            continue
-                        if esoc_c[ci] >= target_c[ci] - deadband:
-                            ch[mask] = 0.0
-                        if esoc_c[ci] <= target_c[ci] + deadband:
-                            dis[mask] = 0.0
             except Exception:
                 n_cl = cfg.n_clusters if getattr(env, "use_clusters", False) else cfg.n_buildings
                 esoc_c = np.zeros(n_cl, dtype=float)
@@ -281,13 +268,11 @@ class GeneralizedStorageMetrics:
             carbon_shift=float(carbon_shift),
         )
 
-    def hvac_esoc_targets(self, env: Any, t: int, signal: Any = None) -> np.ndarray:
-        """Active HVAC storage target by cluster.
+    def hvac_esoc_targets(self, env: Any, t: int) -> np.ndarray:
+        """HVAC 热储能参考点：固定日程 + 舒适带内的目标值。
 
-        The target is deliberately a *dispatch target*, not a comfort boundary.
-        Low-carbon/renewable surplus hours raise the target (pre-cooling / thermal
-        charging), while high-price/high-carbon/low-renewable hours lower it
-        (thermal release), as long as the physical safety layer permits it.
+        只作为 Lyapunov qT 与分配权重的参考点，不随电价、碳强度或 RPCD 信号
+        移动，也不进入包络门限——包络的可行域只由物理舒适带决定。
 
         """
         cfg = env.cfg
@@ -300,28 +285,12 @@ class GeneralizedStorageMetrics:
             base = float(cfg.hvac_esoc_target_work)
         else:
             base = float(cfg.hvac_esoc_target_off)
-
-        # Electric-carbon coupling: the HVAC storage target responds to RPCD.
-        if signal is not None:
-            charge_score = float(getattr(signal, "charge_score", 0.0))
-            discharge_score = float(getattr(signal, "discharge_score", 0.0))
-            high_ren = bool(getattr(signal, "high_renewable", False))
-            low_carbon = bool(getattr(signal, "low_carbon", False))
-            high_carbon = bool(getattr(signal, "high_carbon", False))
-            high_price = bool(getattr(signal, "high_price", False))
-            low_ren = bool(getattr(signal, "low_renewable", False))
-            if high_ren or low_carbon or charge_score > discharge_score + 0.10:
-                base += float(cfg.hvac_esoc_target_lowcarbon_boost) * max(0.25, charge_score)
-            if (high_price and high_carbon) or (low_ren and discharge_score > charge_score + 0.10):
-                base -= float(cfg.hvac_esoc_target_release_drop) * max(0.35, discharge_score)
-
-        # Respect the interior storage band used by the lower physical layer.
         if work or prework:
-            lo = float(cfg.hvac_esoc_min_work) + float(cfg.coord_hvac_keepaway_margin)
-            hi = float(cfg.hvac_esoc_max_work) - float(cfg.coord_hvac_keepaway_margin)
+            lo = float(cfg.hvac_esoc_min_work)
+            hi = float(cfg.hvac_esoc_max_work)
         else:
-            lo = float(cfg.hvac_esoc_min_off) + float(cfg.coord_hvac_keepaway_margin)
-            hi = float(cfg.hvac_esoc_max_off) - float(cfg.coord_hvac_keepaway_margin)
+            lo = float(cfg.hvac_esoc_min_off)
+            hi = float(cfg.hvac_esoc_max_off)
         n_cl = env.cfg.n_clusters if getattr(env, "use_clusters", False) else env.cfg.n_buildings
         return np.full(n_cl, float(np.clip(base, lo, hi)), dtype=float)
 
@@ -329,15 +298,15 @@ class GeneralizedStorageMetrics:
         """委托 resources.hvac（聚合实现已迁出）。"""
         return _hvac.hvac_esoc_cluster(env, t)
 
-    def hvac_low_storage_pressure(self, env: Any, t: int, signal: Any = None) -> np.ndarray:
+    def hvac_low_storage_pressure(self, env: Any, t: int) -> np.ndarray:
         """Pre-violation HVAC storage pressure used by Lyapunov q_comfort.
 
-        Positive pressure means the building thermal SOC is below the active target;
-        it therefore asks the actor/coordinator to charge HVAC storage before an
+        Positive pressure means the building thermal SOC is below the reference
+        target; it therefore asks the actor to charge HVAC storage before an
         actual comfort violation appears.
         """
         esoc_c = self.hvac_esoc_cluster(env, t)
-        target = self.hvac_esoc_targets(env, t, signal)
+        target = self.hvac_esoc_targets(env, t)
         deadband = float(env.cfg.hvac_esoc_deadband)
         return np.maximum(target - esoc_c - deadband, 0.0)
 

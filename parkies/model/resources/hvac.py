@@ -166,118 +166,40 @@ def state_features(env: Any, t: int) -> list[float]:
     return list(cluster_mean(env, esoc_b))
 
 
-def add_candidates(cand, cfg, sig, envlp, intent, hvac_ch_budget: float, hvac_dis_budget: float) -> None:
-    """HVAC 只在请求的方向上排列楼簇优先级，兼容双向请求。
+def add_candidates(cand, envlp, hvac_ch_budget: float, hvac_dis_budget: float) -> None:
+    """按热储能余量给楼簇排序；方向和幅度都来自 Actor 预算。
 
-    边际价值 = 共享信号（低碳/可再生/电价/碳价/队列）× 权重
-             + 簇特征（ESOC 充盈度、与目标的偏差）
-             + Actor 意图偏置
+    紧迫度只用包络里的物理量：簇内热储能低于/高于固定日程参考点的幅度。
+    电价、碳价、队列影子价不参与排序——经济取舍由 Actor 通过预算与奖励学习。
+    排序键 = 紧迫度 × 剩余预算份额，份额 = 本方向预算 ÷ 本方向包络总容量。
     """
     if max(hvac_ch_budget, hvac_dis_budget) <= 0:
         return
-    qT_scale = max(float(cfg.coord_qt_norm), 1.0)
     n_cl = len(envlp.hvac_ch_max_by_cluster)
+    cap_ch = float(np.sum(envlp.hvac_ch_max_by_cluster))
+    cap_dis = float(np.sum(envlp.hvac_dis_max_by_cluster))
+    share_ch = float(hvac_ch_budget) / max(cap_ch, 1e-9) if hvac_ch_budget > 0 else 0.0
+    share_dis = float(hvac_dis_budget) / max(cap_dis, 1e-9) if hvac_dis_budget > 0 else 0.0
     for ci in range(n_cl):
-        qti = (float(sig.qT_arr[ci % len(sig.qT_arr)]) / qT_scale
-               if len(sig.qT_arr) else sig.qT)
         esoc = float(envlp.hvac_esoc_by_cluster[ci]) if ci < len(envlp.hvac_esoc_by_cluster) else 0.5
-        target = float(envlp.hvac_esoc_target_by_cluster[ci]) if ci < len(envlp.hvac_esoc_target_by_cluster) else 0.5
-        fullness = np.clip(esoc, 0.0, 1.0)
-        depletion = np.clip(1.0 - esoc, 0.0, 1.0)
-        base_ch = (float(cfg.mv_lowcarbon_w) * sig.lowcarbon
-                   + float(cfg.mv_renewable_w) * sig.renewable
-                   + float(cfg.mv_hvac_q_w) * qti
-                   + float(cfg.mv_energy_balance_gain) * sig.surplus
-                   - float(cfg.mv_sat_w) * fullness
-                   + 0.25 * max(target - esoc, 0.0)
-                   + float(cfg.mv_action_bias) * float(intent.get("hvac_ch", 0.0))) if hvac_ch_budget > 0 else -np.inf
-        base_dis = (float(cfg.mv_highcarbon_w) * sig.highcarbon
-                    + float(cfg.mv_price_w) * sig.price
-                    + float(cfg.mv_qc_w) * sig.qC
-                    + float(cfg.mv_energy_balance_gain) * sig.scarcity
-                    - float(cfg.mv_hvac_q_w) * qti
-                    - float(cfg.mv_depletion_w) * depletion
-                    + 0.25 * max(esoc - target, 0.0)
-                    + float(cfg.mv_action_bias) * float(intent.get("hvac_dis", 0.0))) if hvac_dis_budget > 0 else -np.inf
-        if base_ch >= base_dis:
-            cand.add("hvac", ci, "ch", base_ch,
-                     min(float(envlp.hvac_ch_max_by_cluster[ci]), hvac_ch_budget), "hvac_ch")
+        target = (float(envlp.hvac_esoc_target_by_cluster[ci])
+                  if ci < len(envlp.hvac_esoc_target_by_cluster) else 0.5)
+        priority_ch = max(0.0, target - esoc) * share_ch if hvac_ch_budget > 0 else -np.inf
+        priority_dis = max(0.0, esoc - target) * share_dis if hvac_dis_budget > 0 else -np.inf
+        if priority_ch >= priority_dis:
+            cand.add("hvac", ci, "ch", priority_ch,
+                     min(float(envlp.hvac_ch_max_by_cluster[ci]), float(hvac_ch_budget)), "hvac_ch")
         else:
-            cand.add("hvac", ci, "dis", base_dis,
-                     min(float(envlp.hvac_dis_max_by_cluster[ci]), hvac_dis_budget), "hvac_dis")
+            cand.add("hvac", ci, "dis", priority_dis,
+                     min(float(envlp.hvac_dis_max_by_cluster[ci]), float(hvac_dis_budget)), "hvac_dis")
 
 
 # ======================================================================
 # 自 env.ParkIESEnv 逐字迁出
 # ======================================================================
 
-def _apply_hvac_active_storage(env, t: int, hr_b, *, bs: float, pv: float, wt: float,
-                               price: float, mu: float, signal, hvac_enabled: bool,
-                               comfort_on: bool, hvac_min: float):
-    """Queue/RPCD-aware HVAC virtual storage layer.
-
-    The actor output remains the intent.  This layer only adds a bounded soft
-    bias toward an active ESOC target: low-carbon/surplus hours charge building
-    thermal storage; high-price/high-carbon/scarce hours release it.
-
-    """
-    cfg = env.cfg
-    diag = {"hvac_coord_delta_kw": 0.0, "hvac_esoc_target_mean": 0.0, "hvac_esoc_mean": 0.0}
-    hr_b = np.asarray(hr_b, dtype=float).copy()
-    if not (hvac_enabled and cfg.coord_hvac_enabled and cfg.unified_ges_coord_enabled):
-        return _project_hvac_physical_ratio(env, t, hr_b, hvac_enabled, comfort_on, hvac_min), diag
-
-    strength = float(cfg.unified_coord_strength)
-    max_adj = float(cfg.coord_hvac_max_adjust_ratio)
-    esoc_c = env.ges.hvac_esoc_cluster(env, t)
-    target_c = env.ges.hvac_esoc_targets(env, t, signal)
-    _sig = env._coord_signal(signal)
-    charge_score, discharge_score = _sig["charge_score"], _sig["discharge_score"]
-    high_ren, low_carbon = _sig["high_ren"], _sig["low_carbon"]
-    high_carbon, high_price, low_ren = _sig["high_carbon"], _sig["high_price"], _sig["low_ren"]
-
-    # Positive cluster adjustment means virtual charging; negative means release.
-    adj_c = np.zeros_like(esoc_c, dtype=float)
-    for ci in range(len(esoc_c)):
-        err = float(target_c[ci] - esoc_c[ci])
-        if err >= 0:
-            adj = float(cfg.coord_hvac_charge_gain) * err
-        else:
-            adj = float(cfg.coord_hvac_release_gain) * err
-        if high_ren or low_carbon or charge_score > discharge_score + 0.10:
-            adj += float(cfg.coord_hvac_surplus_absorb_gain) * max(charge_score, 0.20) * max(err, 0.0)
-        if (high_price and high_carbon) or (low_ren and discharge_score > charge_score + 0.10):
-            adj -= float(cfg.coord_hvac_scarcity_release_gain) * max(discharge_score, 0.20) * max(-err, 0.0)
-        adj_c[ci] = float(np.clip(strength * adj, -max_adj, max_adj))
-
-    # Apply the target bias through ESOC-consistency allocation rather than
-    # an equal ratio shift.  Low-ESOC buildings receive more pre-cooling;
-    # high-ESOC buildings release more cooling.
-    pmax = np.maximum(cfg.hvac_p_max, 1e-6)
-    hp_new = hr_b.copy() * pmax
-    hr_lo, hr_hi = ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
-    for ci in range(len(adj_c)):
-        mask = (env.cl == ci)
-        if np.sum(mask) <= 0:
-            continue
-        amount = abs(float(adj_c[ci])) * float(np.sum(pmax[mask]))
-        potential = np.zeros_like(hp_new)
-        if adj_c[ci] >= 0:
-            potential[mask] = np.maximum(hr_hi[mask] * pmax[mask] - hp_new[mask], 0.0)
-            hp_new, _ = _apply_hvac_weighted_delta(env, hp_new, potential, amount, "charge", t, signal)
-        else:
-            potential[mask] = np.maximum(hp_new[mask] - hr_lo[mask] * pmax[mask], 0.0)
-            hp_new, _ = _apply_hvac_weighted_delta(env, hp_new, potential, amount, "discharge", t, signal)
-    hr_new = _project_hvac_physical_ratio(env, t, hp_new / pmax, hvac_enabled, comfort_on, hvac_min)
-    diag["hvac_coord_delta_kw"] = float(np.sum((hr_new - hr_b) * cfg.hvac_p_max))
-    diag["hvac_esoc_target_mean"] = float(np.mean(target_c)) if len(target_c) else 0.0
-    diag["hvac_esoc_mean"] = float(np.mean(esoc_c)) if len(esoc_c) else 0.0
-    return hr_new, diag
-
-
 def _hvac_actor_intent_to_ratio(env, t: int, hvac_action, hvac_enabled: bool = True,
-                                comfort_on: bool = True, hvac_min: float = 0.0,
-                                signal=None):
+                                comfort_on: bool = True, hvac_min: float = 0.0):
     """Map actor HVAC intent to building-level HVAC ratios.
 
     Unlike the old direct [-1,1] -> [0,1] power mapping, this treats the
@@ -330,11 +252,11 @@ def _hvac_actor_intent_to_ratio(env, t: int, hvac_action, hvac_enabled: bool = T
         if act > 0.0:
             potential = np.zeros(n_b, dtype=float)
             potential[mask] = np.maximum(hi[mask] - hp[mask], 0.0)
-            hp, _ = _apply_hvac_weighted_delta(env, hp, potential, act * float(np.sum(potential)), "charge", t, signal)
+            hp, _ = _apply_hvac_weighted_delta(env, hp, potential, act * float(np.sum(potential)), "charge", t)
         else:
             potential = np.zeros(n_b, dtype=float)
             potential[mask] = np.maximum(hp[mask] - lo[mask], 0.0)
-            hp, _ = _apply_hvac_weighted_delta(env, hp, potential, abs(act) * float(np.sum(potential)), "discharge", t, signal)
+            hp, _ = _apply_hvac_weighted_delta(env, hp, potential, abs(act) * float(np.sum(potential)), "discharge", t)
     return np.clip(hp / pmax, 0.0, 1.0)
 
 
@@ -393,7 +315,7 @@ def _project_hvac_physical_ratio(env, t: int, hr_b, hvac_enabled: bool = True,
     return np.clip(ratio, lo, hi)
 
 
-def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: int, signal=None):
+def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: int):
     """Apply a cluster/fairness-weighted HVAC power change.
 
     `potential` is the building-level available increase/decrease in kW.
@@ -407,7 +329,7 @@ def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: 
     avail = float(np.sum(potential))
     if amount <= 1e-9 or avail <= 1e-9:
         return hp, 0.0
-    weights = _hvac_esoc_consistency_weights(env, t, mode, signal)
+    weights = _hvac_esoc_consistency_weights(env, t, mode)
     weighted = potential * weights
     if float(np.sum(weighted)) <= 1e-9:
         weighted = potential
@@ -431,7 +353,7 @@ def _apply_hvac_weighted_delta(env, hp, potential, amount: float, mode: str, t: 
     return hp, float(np.sum(delta))
 
 
-def _hvac_esoc_consistency_weights(env, t: int, mode: str, signal=None):
+def _hvac_esoc_consistency_weights(env, t: int, mode: str):
     """Building-level weights for fair HVAC cluster allocation.
 
     Charging (pre-cooling) is biased to buildings with lower ESOC; releasing
@@ -442,7 +364,7 @@ def _hvac_esoc_consistency_weights(env, t: int, mode: str, signal=None):
     try:
         tmin, tmax = env.ges.comfort_bounds(env, t)
         esoc_b = env.ges.hvac_esoc(env.temp, tmin, tmax)
-        target_c = env.ges.hvac_esoc_targets(env, t, signal)
+        target_c = env.ges.hvac_esoc_targets(env, t)
     except Exception:
         return np.ones(cfg.n_buildings, dtype=float)
     w = np.ones(cfg.n_buildings, dtype=float) * 0.05

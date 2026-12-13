@@ -246,88 +246,69 @@ def test_hvac_projections_and_weighted_delta_respect_physical_bounds(env):
     assert np.allclose(hp3, hp0)
 
 
-def test_hvac_allocation_direction_and_budget(env):
-    """HVAC 候选的方向/预算必须由 qT 与 ESOC 一致性决定。
+def test_hvac_candidates_follow_esoc_urgency_not_shadow_price(env):
+    """HVAC 候选：方向由热储能余量决定，价格/碳/队列影子价不参与排序。
 
-    三个不变量：
-    (a) 充侧权重偏向低 ESOC（更暖）楼栋，放侧偏向高 ESOC 楼栋——防"预冷已经很冷的楼"；
-    (b) 舒适队列影子价 qT 在充/放两侧异号：qT>0 抬高充电边际价值、qT<0 抬高放电值；
-    (c) 候选 pmax 必须同时受包络与 actor 预算封顶——防预算被忽略。
+    旧断言（已删规则）：qT 影子价在充/放两侧异号（``mv_hvac_q_w``），qT<0 时
+    充电候选低于正边际门槛被丢弃。删除全部 ``mv_*`` 权重与 ``mv_low_positive_threshold``
+    后，方向只由"热储能余量 vs 固定日程参考点"决定，排序键 = 紧迫度 × 剩余预算份额。
     """
-    from parkies.model.coordination.signals import CoordSignals
+    from types import SimpleNamespace
+
     from parkies.model.coordination.marginal import CandidateCollector
     from parkies.model.resources import hvac as H
 
     cfg, e = env
-    n_b = int(cfg.n_buildings)
-    d = e.data
-    t10, t18 = 10, 18
-    sig10 = e.carbon_load.signal(
-        e, t10, price=0.38, mu=0.4,
-        base_load=float(d["base"][:, t10].sum()), hvac_load=0.0, renewable=3000.0)
-    envlp10 = e.ges_env.compute(e, t10, np.full(n_b, 60.0), signal=sig10)
-    sig18 = e.carbon_load.signal(
-        e, t18, price=1.12, mu=0.65,
-        base_load=float(d["base"][:, t18].sum()), hvac_load=0.0, renewable=0.0)
-    envlp18 = e.ges_env.compute(e, t18, np.full(n_b, 60.0), signal=sig18)
+    n_cl = int(cfg.n_clusters) if getattr(e, "use_clusters", False) else int(cfg.n_buildings)
 
-    def _sig(qt: float) -> CoordSignals:
-        return CoordSignals(
-            charge=0.0, discharge=0.0, renewable=0.0, price=1.0, mu_norm=0.5,
-            lowcarbon=0.0, highcarbon=1.0, p_net0=0.0, surplus=0.0, scarcity=0.9,
-            d=0.0, qC=0.9, qT=0.0, qB=0.0, qE=0.0,
-            qT_arr=np.array([qt], dtype=float))
+    def _envlp(esoc, target, ch_cap: float = 10.0, dis_cap: float = 10.0):
+        return SimpleNamespace(
+            hvac_ch_max_by_cluster=np.full(n_cl, float(ch_cap)),
+            hvac_dis_max_by_cluster=np.full(n_cl, float(dis_cap)),
+            hvac_esoc_by_cluster=np.asarray(esoc, dtype=float),
+            hvac_esoc_target_by_cluster=np.asarray(target, dtype=float),
+        )
 
-    def _mk(qt: float) -> CoordSignals:
-        return CoordSignals(
-            charge=0.0, discharge=0.0, renewable=0.0, price=0.0, mu_norm=0.5,
-            lowcarbon=0.5, highcarbon=0.5, p_net0=0.0, surplus=0.0, scarcity=0.0,
-            d=0.0, qC=0.0, qT=0.0, qB=0.0, qE=0.0,
-            qT_arr=np.array([qt], dtype=float))
+    # (a) 低于参考点 → 充电；高于参考点 → 放电。方向不再看 RPCD 信号。
+    below = CandidateCollector(cfg)
+    H.add_candidates(below, _envlp([0.30] * n_cl, [0.56] * n_cl), 10.0, 10.0)
+    assert len(below) == n_cl and all(it["dir"] == "ch" for it in below.items)
+    above = CandidateCollector(cfg)
+    H.add_candidates(above, _envlp([0.80] * n_cl, [0.56] * n_cl), 10.0, 10.0)
+    assert len(above) == n_cl and all(it["dir"] == "dis" for it in above.items)
 
-    # (b1) 充电侧：只有 qT 时，qT>0 应产生 ch 候选；qT<0 应低于正边际门槛而无候选。
-    cand_pos = CandidateCollector(cfg)
-    H.add_candidates(cand_pos, cfg, _mk(20.0), envlp10, {}, 1e9, 1e9)
-    assert len(cand_pos) > 0
-    assert all(it["dir"] == "ch" for it in cand_pos.items)
-    cand_neg = CandidateCollector(cfg)
-    H.add_candidates(cand_neg, cfg, _mk(-20.0), envlp10, {}, 1e9, 1e9)
-    assert len(cand_neg) == 0, "qT 为负不应抬高充电边际价值"
+    # (b) 同一方向上热储能缺口越大优先级越高；预算份额翻倍则优先级翻倍。
+    esoc = list(np.linspace(0.30, 0.50, n_cl))
+    cand = CandidateCollector(cfg)
+    H.add_candidates(cand, _envlp(esoc, [0.56] * n_cl), 10.0, 10.0)
+    ranked = [int(it["idx"]) for it in sorted(cand.items, key=lambda x: -x["priority"])]
+    assert ranked == list(range(n_cl)), "ESOC 越低应越先分配"
+    base_priority = {int(it["idx"]): float(it["priority"]) for it in cand.items}
+    cand_double = CandidateCollector(cfg)
+    H.add_candidates(cand_double, _envlp(esoc, [0.56] * n_cl), 20.0, 10.0)
+    for it in cand_double.items:
+        assert float(it["priority"]) == pytest.approx(2.0 * base_priority[int(it["idx"])])
 
-    # (b2) 放电侧：t=18 只有放热潜力；qT 越负，放电边际价值应恰好高 2*mv_hvac_q_w。
-    w_q = float(cfg.mv_hvac_q_w)
-    cand_dis_pos = CandidateCollector(cfg)
-    H.add_candidates(cand_dis_pos, cfg, _sig(+20.0), envlp18, {}, 1e9, 1e9)
-    cand_dis_neg = CandidateCollector(cfg)
-    H.add_candidates(cand_dis_neg, cfg, _sig(-20.0), envlp18, {}, 1e9, 1e9)
-    assert len(cand_dis_pos) > 0 and len(cand_dis_neg) == len(cand_dis_pos)
-    assert all(it["dir"] == "dis" for it in cand_dis_pos.items)
-    mv_pos = {int(it["idx"]): float(it["mv"]) for it in cand_dis_pos.items}
-    mv_neg = {int(it["idx"]): float(it["mv"]) for it in cand_dis_neg.items}
-    for idx in mv_pos:
-        assert mv_neg[idx] - mv_pos[idx] == pytest.approx(2.0 * w_q, abs=1e-9), (
-            "qT 必须在充/放两侧异号：放侧 -mv_hvac_q_w*qT")
+    # (c) 候选 pmax 必须同时受包络与 actor 预算封顶——防预算被忽略。
+    capped = CandidateCollector(cfg)
+    H.add_candidates(capped, _envlp([0.30] * n_cl, [0.56] * n_cl, ch_cap=50.0), 3.0, 1.0)
+    assert len(capped) == n_cl
+    assert all(it["pmax"] == pytest.approx(3.0) for it in capped.items)
 
-    # (c) 预算封顶：包络很大时，候选 pmax 应等于给定预算。
-    cand_budget = CandidateCollector(cfg)
-    H.add_candidates(cand_budget, cfg, _mk(20.0), envlp10, {}, 3.0, 1.0)
-    assert len(cand_budget) == int(cfg.n_clusters)
-    assert all(it["pmax"] == pytest.approx(3.0) for it in cand_budget.items)
-
-    # (a) ESOC 一致性权重：同一簇内，更暖（制冷 ESOC 更低）的楼栋充电权重更大。
+    # (d) ESOC 一致性权重：同一簇内更暖（制冷 ESOC 更低）的楼栋充电权重更大。
     cluster_sizes = np.bincount(np.asarray(e.cl, dtype=int))
     ci = int(np.argmax(cluster_sizes))
     idx = np.where(e.cl == ci)[0]
     assert len(idx) >= 2
-    tmin, tmax = H.comfort_bounds(e, t10)
+    tmin, tmax = H.comfort_bounds(e, 10)
     e.temp = np.array(e.temp, copy=True)
     mid = 0.5 * (np.asarray(tmin) + np.asarray(tmax))
     e.temp[idx] = mid[idx]
     warm, cold = int(idx[0]), int(idx[1])
     e.temp[warm] = float(tmax[warm])   # 制冷模式下最暖 => ESOC=0
     e.temp[cold] = float(tmin[cold])   # 最冷 => ESOC=1
-    w_ch = np.asarray(_hvac._hvac_esoc_consistency_weights(e, t10, "charge"))
-    w_dis = np.asarray(_hvac._hvac_esoc_consistency_weights(e, t10, "discharge"))
+    w_ch = np.asarray(H._hvac_esoc_consistency_weights(e, 10, "charge"))
+    w_dis = np.asarray(H._hvac_esoc_consistency_weights(e, 10, "discharge"))
     assert w_ch[warm] > w_ch[cold], "充电权重应偏向低 ESOC 楼栋"
     assert w_dis[cold] > w_dis[warm], "放电权重应偏向高 ESOC 楼栋"
 
@@ -429,50 +410,34 @@ def test_bes_step_carbon_saving_sign_and_accumulation(env):
     assert e.bes_avoided_emission_cum == pytest.approx(expected, abs=1e-12)  # 不变
 
 
-def test_bes_candidate_shadow_price_flips_direction_and_budget(env):
-    """BES 候选：qB>0 选充电、qB<0 选放电，且充放两侧系数异号；pmax 受预算封顶。
+def test_bes_candidate_direction_follows_soc_gap_and_budget(env):
+    """BES 候选：方向由 SOC 相对参考点决定，队列影子价不参与；pmax 受预算封顶。
 
-    防的回归：qB 在充/放两侧同号（二选一时精确抵消，队列影子价永远到不了资源层）。
+    旧断言（已删规则）：qB>0 选充电、qB<0 选放电，充放两侧 qB 异号（``mv_bes_q_w``）。
+    删除全部 ``mv_*`` 权重后，BES 方向只由物理 SOC 缺口/盈余与 actor 预算份额决定。
     """
     from parkies.model.coordination.marginal import CandidateCollector
-    from parkies.model.coordination.signals import CoordSignals
     from parkies.model.resources import bes as B
 
     cfg, e = env
     e.reset()
     t = 10
-    sig_base = e.carbon_load.signal(
-        e, t, price=0.7, mu=0.5, base_load=900.0, hvac_load=0.0, renewable=0.0)
-    envlp = e.ges_env.compute(e, t, np.zeros(int(cfg.n_buildings)), signal=sig_base)
+    envlp = e.ges_env.compute(e, t, np.zeros(int(cfg.n_buildings)))
 
-    def _sig(qb: float) -> CoordSignals:
-        return CoordSignals(
-            charge=0.0, discharge=0.0, renewable=0.0, price=0.0, mu_norm=0.5,
-            lowcarbon=0.5, highcarbon=0.5, p_net0=0.0, surplus=0.0, scarcity=0.0,
-            d=0.0, qC=0.0, qT=0.0, qB=float(qb), qE=0.0)
-
-    def _collect(qb: float, ch_budget: float = 1e9):
+    def _collect(soc: float, ch_budget: float = 1e9, dis_budget: float = 1e9):
         cand = CandidateCollector(cfg)
-        B.add_candidates(cand, cfg, 500.0, _sig(qb), envlp, {},
-                         ch_budget, 1e9)
+        B.add_candidates(cand, cfg, soc, envlp, ch_budget, dis_budget)
         return cand.items
 
-    items_pos = _collect(+2.0)
-    items_neg = _collect(-2.0)
-    assert len(items_pos) == 1 and items_pos[0]["dir"] == "ch"
-    assert len(items_neg) == 1 and items_neg[0]["dir"] == "dis"
-    # 充侧 +w*qB、放侧 −w*qB：qB 每增加 1，充电 mv 增加 w、放电 mv 减少 w。
-    w_q = float(cfg.mv_bes_q_w)
-    mv_ch_2 = _collect(+2.0)[0]["mv"]
-    mv_ch_3 = _collect(+3.0)[0]["mv"]
-    mv_dis_2 = _collect(-2.0)[0]["mv"]
-    mv_dis_3 = _collect(-3.0)[0]["mv"]
-    assert mv_ch_3 - mv_ch_2 == pytest.approx(w_q, abs=1e-9)
-    assert mv_dis_3 - mv_dis_2 == pytest.approx(w_q, abs=1e-9)
+    below = _collect(float(cfg.bes_soc_ref) - 100.0)
+    assert len(below) == 1 and below[0]["dir"] == "ch" and below[0]["priority"] > 0
+    above = _collect(float(cfg.bes_soc_ref) + 100.0)
+    assert len(above) == 1 and above[0]["dir"] == "dis" and above[0]["priority"] > 0
+    # 只给放电预算时，SOC 高于参考点必然选放电，不受任何影子价/价格影响。
+    assert _collect(800.0, ch_budget=0.0)[0]["dir"] == "dis"
     # 预算封顶：p_max 取 min(包络, 预算)。
-    items_capped = _collect(+2.0, ch_budget=42.0)
-    assert len(items_capped) == 1
-    assert items_capped[0]["pmax"] == pytest.approx(42.0)
+    items_capped = _collect(500.0, ch_budget=42.0)
+    assert len(items_capped) == 1 and items_capped[0]["pmax"] == pytest.approx(42.0)
 
 
 # ===========================================================================
@@ -1186,33 +1151,34 @@ def test_gsaom_report_delta_contract(env):
 # ===========================================================================
 # 7. 边际协调（parkies/model/coordination/marginal.py）
 # ===========================================================================
-def test_candidate_collector_threshold_filter(env):
-    """候选收集器只放行 pmax>0 且 mv 严格大于正门槛的候选。
+def test_candidate_collector_keeps_power_requests_without_threshold(env):
+    """候选收集器只按物理功率过滤，没有经济门槛：priority=0 也要保留。
 
-    防的回归：零/负边际候选进入排序（会挤占预算、制造无谓动作）。
+    旧断言（已删规则）：mv 必须严格大于 ``mv_low_positive_threshold`` 才入池。
+    删除门槛后，预算会被按序用满，而不是"低价值就丢弃、预算留空"；优先级只影响
+    顺序，不决定是否执行。负分值同样只排后面，不丢弃。
     """
     from parkies.model.coordination.marginal import CandidateCollector
 
     cfg, e = env
     c = CandidateCollector(cfg)
-    threshold = float(cfg.mv_low_positive_threshold)
-    c.add("bes", 0, "ch", threshold - 1e-9, 10.0)   # 低于门槛
-    c.add("bes", 1, "ch", threshold, 10.0)          # 恰好等于门槛（不算 >）
-    c.add("bes", 2, "ch", threshold + 1e-9, 0.0)    # pmax=0
-    assert len(c) == 0
-    c.add("bes", 3, "ch", threshold + 1e-3, 10.0, "g")
-    assert len(c) == 1
-    item = c.items[0]
-    assert item["kind"] == "bes" and item["idx"] == 3
-    assert item["dir"] == "ch" and item["group"] == "g"
-    assert item["mv"] == pytest.approx(threshold + 1e-3)
+    c.add("bes", 0, "ch", 0.0, 10.0)     # 紧迫度为 0：旧逻辑会被丢弃
+    c.add("bes", 1, "ch", -0.5, 10.0)    # 负分值只排后面，不丢弃
+    c.add("bes", 2, "ch", 1.0, 0.0)      # pmax=0：物理上不可执行
+    assert len(c) == 2
+    c.add("bes", 3, "ch", 1e-3, 10.0, "g")
+    assert len(c) == 3
+    item = [it for it in c.items if it["idx"] == 3][0]
+    assert item["kind"] == "bes" and item["dir"] == "ch" and item["group"] == "g"
+    assert item["priority"] == pytest.approx(1e-3)
     assert item["pmax"] == pytest.approx(10.0)
 
 
-def test_allocate_orders_by_marginal_value_within_budget(env):
-    """分配必须按边际价值从高到低，且总量不超过组预算。
+def test_allocate_orders_by_priority_within_budget(env):
+    """分配必须按优先级从高到低，且总量不超过组预算。
 
-    防的回归：排序漏掉/反向（低价值动作先吃掉预算），或组预算被突破。
+    旧断言（已删规则）：按经济边际价值 ``mv`` 排序。新契约下排序键是
+    "紧迫度 × 剩余预算份额"（字段 priority），分配顺序与预算封顶不变。
     """
     from parkies.model.coordination.marginal import allocate
 
@@ -1231,17 +1197,16 @@ def test_allocate_orders_by_marginal_value_within_budget(env):
         "coord_queue_release_kw", "EV_FlexBudgetUsed", "EV_V2GBudgetUsed",
         "mv_charge_kw", "mv_discharge_kw")}
     candidates = [
-        {"kind": "ev", "idx": 2, "dir": "ch", "mv": 0.5, "pmax": 6.0, "group": "ev_ch"},
-        {"kind": "ev", "idx": 0, "dir": "ch", "mv": 0.9, "pmax": 6.0, "group": "ev_ch"},
+        {"kind": "ev", "idx": 2, "dir": "ch", "priority": 0.5, "pmax": 6.0, "group": "ev_ch"},
+        {"kind": "ev", "idx": 0, "dir": "ch", "priority": 0.9, "pmax": 6.0, "group": "ev_ch"},
     ]
     group_left = {"ev_ch": 10.0}
     p_net0 = 1000.0
     hp, bc, bd, out_actions, p_net, group_left, diag = allocate(
-        candidates, env=e, cfg=cfg, envlp=None, ev_states=states, t=t, signal=None,
+        candidates, env=e, cfg=cfg, envlp=None, ev_states=states, t=t,
         hp=np.zeros(int(cfg.n_buildings)), bc=0.0, bd=0.0, ev_actions=ev_actions,
-        ch=ch, dis=dis, must=must, p_net=p_net0, group_left=group_left, diag=diag,
-        renewable_score=0.0, qC_norm=0.0)
-    # idx=0 的 mv 更高，应先拿到 6kW；组预算 10kW 剩 4kW 给 idx=2。
+        ch=ch, dis=dis, must=must, p_net=p_net0, group_left=group_left, diag=diag)
+    # idx=0 的优先级更高，应先拿到 6kW；组预算 10kW 剩 4kW 给 idx=2。
     assert diag["EV_FlexBudgetUsed"] == pytest.approx(10.0)
     assert group_left["ev_ch"] == pytest.approx(0.0)
     assert out_actions[0] == pytest.approx(min(1.0, 6.0 / states[0].p_ch), abs=1e-12)
@@ -1269,16 +1234,15 @@ def test_allocate_keeps_charge_discharge_mutually_exclusive(env):
         "coord_queue_release_kw", "EV_FlexBudgetUsed", "EV_V2GBudgetUsed",
         "mv_charge_kw", "mv_discharge_kw")}
     candidates = [
-        {"kind": "bes", "idx": 0, "dir": "ch", "mv": 0.9, "pmax": 50.0, "group": "bes_ch"},
-        {"kind": "bes", "idx": 0, "dir": "dis", "mv": 0.8, "pmax": 50.0, "group": "bes_dis"},
+        {"kind": "bes", "idx": 0, "dir": "ch", "priority": 0.9, "pmax": 50.0, "group": "bes_ch"},
+        {"kind": "bes", "idx": 0, "dir": "dis", "priority": 0.8, "pmax": 50.0, "group": "bes_dis"},
     ]
     p_net0 = 1000.0
     hp, bc, bd, out_actions, p_net, group_left, diag = allocate(
-        candidates, env=e, cfg=cfg, envlp=None, ev_states=states, t=t, signal=None,
+        candidates, env=e, cfg=cfg, envlp=None, ev_states=states, t=t,
         hp=np.zeros(int(cfg.n_buildings)), bc=0.0, bd=0.0,
         ev_actions=[0.0] * n, ch=np.zeros(n), dis=np.zeros(n), must=np.zeros(n),
-        p_net=p_net0, group_left={"bes_ch": 100.0, "bes_dis": 100.0}, diag=diag,
-        renewable_score=0.0, qC_norm=0.0)
+        p_net=p_net0, group_left={"bes_ch": 100.0, "bes_dis": 100.0}, diag=diag)
     assert not (bc > 1e-9 and bd > 1e-9), "同一 BES 不得同时充放"
     assert max(bc, bd) == pytest.approx(50.0)
     assert bc == pytest.approx(0.0) and bd == pytest.approx(50.0)

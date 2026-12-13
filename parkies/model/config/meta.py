@@ -55,8 +55,8 @@ FAMILIES: Dict[str, List[str]] = {
         'hvac_b', 'hvac_base_in_renewable_signal', 'hvac_cv_queue_gain', 'hvac_esoc_deadband',
         'hvac_esoc_in_state', 'hvac_esoc_interior_guard', 'hvac_esoc_max_off', 'hvac_esoc_max_work',
         'hvac_esoc_min_off', 'hvac_esoc_min_work', 'hvac_esoc_queue_decay', 'hvac_esoc_queue_eps',
-        'hvac_esoc_queue_gain', 'hvac_esoc_target_lowcarbon_boost', 'hvac_esoc_target_off', 'hvac_esoc_target_prework',
-        'hvac_esoc_target_release_drop', 'hvac_esoc_target_work', 'hvac_free_cooling_margin', 'hvac_interior_guard_gain',
+        'hvac_esoc_queue_gain', 'hvac_esoc_target_off', 'hvac_esoc_target_prework',
+        'hvac_esoc_target_work', 'hvac_free_cooling_margin', 'hvac_interior_guard_gain',
         'hvac_min_ratio_work', 'hvac_min_work_extra', 'hvac_p_max', 'hvac_schedule',
         'hvac_soc_drift_w',
     ],
@@ -118,21 +118,12 @@ FAMILIES: Dict[str, List[str]] = {
         'comfort_scale', 'cost_scale', 'soc_scale',
     ],
     '边缘协调': [
-        'coord_hvac_charge_gain', 'coord_hvac_enabled', 'coord_hvac_keepaway_margin',
-        'coord_hvac_max_adjust_ratio', 'coord_hvac_release_gain', 'coord_hvac_scarcity_release_gain', 'coord_hvac_surplus_absorb_gain',
         'coord_qb_norm', 'coord_qc_norm', 'coord_qev_norm',
         'coord_qt_norm', 'coord_trim_penalty_w', 'marginal_ges_coord_enabled',
-        'unified_coord_strength', 'unified_ges_coord_enabled',
-    ],
-    '边际价值权重': [
-        'mv_action_bias', 'mv_bes_carbon_w', 'mv_bes_q_w',
-        'mv_depletion_w', 'mv_energy_balance_gain',
-
-        'mv_highcarbon_w', 'mv_hvac_q_w', 'mv_low_positive_threshold', 'mv_lowcarbon_w',
-        'mv_price_w', 'mv_qc_w', 'mv_renewable_w', 'mv_sat_w',
+        'unified_ges_coord_enabled',
     ],
     '广义储能包络': [
-        'ges_bes_recover_margin_frac', 'ges_envelope_respect_esoc_target',
+        'ges_bes_recover_margin_frac',
     ],
     'GSAOM 安全动作修正': [
         'gsaom_apply_to_lyapunov_only', 'gsaom_bes_guard_allow_terminal_discharge', 'gsaom_bes_guard_enabled', 'gsaom_bes_guard_eps_kw',
@@ -192,7 +183,6 @@ FAMILY_UNITS: Dict[str, str] = {
     '物理常数': 'kWh',
     '归一化尺度': '无量纲',
     '边缘协调': '无量纲',
-    '边际价值权重': '无量纲',
     '广义储能包络': '无量纲',
     'GSAOM 安全动作修正': 'kW / kWh',
     'Lyapunov 队列': '无量纲',

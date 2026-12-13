@@ -251,7 +251,7 @@ class LyapunovQueues:
         _hvac_queue_pressure = np.zeros(nq, dtype=float)
         try:
             _hvac_queue_pressure = env.ges.hvac_low_storage_pressure(
-                env, min(t + 1, cfg.horizon - 1), carbon_sig)
+                env, min(t + 1, cfg.horizon - 1))
         except Exception:
             _hvac_queue_pressure = np.zeros(nq, dtype=float)
         decay, weight = queue_coefficients(cfg.hvac_esoc_queue_decay, cfg.dt)
