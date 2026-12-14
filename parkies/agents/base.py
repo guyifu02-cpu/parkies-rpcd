@@ -154,7 +154,7 @@ class AgentBase:
     # ------------------------------------------------------------------
     # 探索与训练节奏
     # ------------------------------------------------------------------
-    def random_action(self) -> np.ndarray:
+    def random_action(self, state: Optional[np.ndarray] = None) -> np.ndarray:
         return np.random.uniform(-1.0, 1.0, self.action_dim).astype(np.float32)
 
     def decay_noise(self) -> None:

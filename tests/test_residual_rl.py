@@ -76,6 +76,41 @@ def test_residual_is_bounded_by_the_scale():
             assert float(out[row, 2 * j]) * float(out[row, 2 * j + 1]) == 0.0
 
 
+def test_exploration_path_uses_the_same_mapping_as_the_deterministic_path():
+    """探索路径也必须与参考量组合。
+
+    噪声置零时，explore=True 与 explore=False 必须给出同一个动作：
+    组合只发生在 actor 模块内部，两条路径走的是同一个映射。
+    """
+    from parkies.agents.registry import build_agent
+
+    cfg, env = _env()
+    agent = build_agent("lyddpg", cfg, cfg.state_dim)
+    state = env.reset()
+    agent.noise_std = 0.0
+    det = agent.act(state, explore=False)
+    explored = agent.act(state, explore=True)
+    np.testing.assert_allclose(explored, det, atol=1e-6)
+
+
+def test_reference_is_applied_in_both_paths():
+    from parkies.agents.registry import build_agent
+
+    cfg, env = _env()
+    agent = build_agent("lyddpg", cfg, cfg.state_dim)
+    state = env.reset()
+    ref = reference_net(env)
+    raw = agent.actor.net(torch.as_tensor(state, dtype=torch.float32).unsqueeze(0))[0].detach().numpy()
+    expected = np.clip(ref + raw, -1.0, 1.0)
+    det = agent.act(state, explore=False)
+    net = np.array([det[0] - det[1], det[2] - det[3], det[4] - det[5]])
+    np.testing.assert_allclose(net, expected, atol=1e-5)
+    agent.noise_std = 0.0
+    explored = agent.act(state, explore=True)
+    net_explored = np.array([explored[0] - explored[1], explored[2] - explored[3], explored[4] - explored[5]])
+    np.testing.assert_allclose(net_explored, expected, atol=1e-5)
+
+
 def test_agent_declares_reference_width_only_when_residual_is_on():
     from parkies.agents.ddpg import DDPGConfig
 

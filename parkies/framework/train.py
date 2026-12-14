@@ -25,7 +25,7 @@ def _run_episode(agent, episode, env):
     agent.set_episode(episode)
     trajectory = []
     for _ in range(env.cfg.horizon):
-        raw = agent.random_action() if episode < WARMUP_EPISODES else agent.act(state, explore=True)
+        raw = agent.random_action(state) if episode < WARMUP_EPISODES else agent.act(state, explore=True)
         raw = np.asarray(raw, dtype=float)
         action = apply_action_experiment_constraints(raw, env)
         next_state, reward, done, info = env.step(action)

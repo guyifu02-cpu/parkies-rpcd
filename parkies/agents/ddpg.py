@@ -71,21 +71,33 @@ class DDPGAgent(DeterministicAgent):
         self.critic_t.load_state_dict(self.critic.state_dict())
         self.opt_c = torch.optim.Adam(self.critic.parameters(), lr=cfg.critic_lr)
 
-    def random_action(self):
+    def _decode_latent(self, latent, state=None):
+        """把自由度还原成设备通道；残差模式下先与参考净量组合。
+
+        组合必须发生在解码之前，否则探索路径会绕过参考量，
+        训练时的行为策略与评估时的部署策略就不是同一个映射。
+        """
+        raw = torch.from_numpy(np.asarray(latent, dtype=np.float32)).reshape(1, -1)
+        if state is not None and int(getattr(self.actor, "ref_dim", 0)):
+            x = torch.as_tensor(state, dtype=torch.float32, device=self.device).unsqueeze(0)
+            raw = self.actor._combine(x, raw)
+        return self.actor.decode(raw).numpy()[0]
+
+    def random_action(self, state=None):
         if not self.cfg.aggregate_budgets:
             return super().random_action()
         latent = np.random.uniform(-1., 1., self.action_dim // 2).astype(np.float32)
-        return self.actor.decode(torch.from_numpy(latent)).numpy()
+        return self._decode_latent(latent, state)
 
     @torch.no_grad()
     def _act(self, state, explore):
         if not (explore and self.cfg.aggregate_budgets):
             return super()._act(state, explore)
-        # 噪声施加在净动作上，解码之后仍然充放互斥。
+        # 噪声施加在修正量上；参考净量与尺度在解码前组合，解码后仍然充放互斥。
         x = torch.as_tensor(state, dtype=torch.float32, device=self.device).unsqueeze(0)
-        latent = self.actor.net(x)[0].cpu()
+        latent = self.actor.net(x)[0].cpu().numpy()
         noise = np.random.normal(0., self.noise_std, len(latent)).astype(np.float32)
-        return self.actor.decode((latent + torch.from_numpy(noise)).clamp(-1., 1.)).numpy()
+        return self._decode_latent(latent + noise, state)
 
     def _train_critic(self, batch, action):
         with torch.no_grad():
