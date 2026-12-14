@@ -16,8 +16,8 @@ from parkies.model.config.constants import CONSTANT_FIELDS
 # 只列与物理模型默认值不同的论文协议。先合并实验覆盖，再锁定对照方法。
 _PAPER = dict(
     ev_enabled=True, carbon_synergy_w=0., ev_carbon_quota_rate=0.,
-    ev_dissat_w=0., ev_recover_cost_w=0., ev_service_cost_w=0., ev_asym_pen_w=0.,
-    ev_opp_cost_w=0., ev_deadline_cost_w=.04, ev_deadline_queue_eps=.0015,
+    ev_dissat_w=0., ev_service_cost_w=0., ev_asym_pen_w=0.,
+    ev_deadline_cost_w=.04, ev_deadline_queue_eps=.0015,
     ev_deadline_queue_gain=125., ev_deadline_queue_decay=.68,
     queue_drift_ev_scale=.75, queue_drift_carbon_scale=.7, queue_drift_bes_scale=.45,
     V_medium=.9, V_slow=4.,
@@ -34,8 +34,8 @@ _BASELINE = dict(
     baseline_reward_mode="instant_control_with_ev_user_service", baseline_disable_ev_asym_pen=True,
     baseline_disable_ev_terminal_penalty=True, baseline_disable_ev_safety_reward=True,
     baseline_ev_v2g_surplus_margin_frac=0., baseline_disable_reward_shaping=True,
-    ev_core_objective=False, ev_deadline_cost_w=0., ev_recover_cost_w=0., ev_service_cost_w=0.,
-    ev_dissat_w=0., ev_opp_cost_w=0., ev_deadline_queue_gain=0., ev_deadline_queue_eps=0.,
+    ev_core_objective=False, ev_deadline_cost_w=0., ev_service_cost_w=0.,
+    ev_dissat_w=0., ev_deadline_queue_gain=0., ev_deadline_queue_eps=0.,
     ev_deadline_queue_decay=0.,
 )
 
@@ -46,8 +46,7 @@ _LABELS = frozenset({
 })
 _MODEL_OPTIONS = frozenset({
     "carbon_hourly_quota", "carbon_price_high", "carbon_price_low", "ev_asym_pen_w",
-    "ev_core_asym_keep", "ev_core_dissat_keep", "ev_core_opp_keep", "ev_core_recover_keep",
-    "ev_core_service_keep", "ev_teacher_v2g_margin",
+    "ev_core_asym_keep", "ev_core_dissat_keep", "ev_core_service_keep", "ev_teacher_v2g_margin",
     "ev_v2g_recover_margin_effective",
     "wt_cut_in", "wt_cut_out", "wt_rated_wind",
 })

@@ -12,7 +12,6 @@ class RPCDConfig:
     renewable_high_quantile: float = 0.70
     renewable_curtail_scale: float = 100.0
     renewable_intensity_blend: float = 0.25
-    fwd_soc_gap_floor: float = 0.15
     rpcd_net_renewable_enabled: bool = True
     renewable_net_margin_tol: float = 0.05
     unified_ges_coord_enabled: bool = True
@@ -26,7 +25,6 @@ class RPCDConfig:
     renewable_charge_weight: float = 0.40
     renewable_discharge_weight: float = 0.18
     renewable_curtail_penalty: float = 0.80
-    fwd_coeff_base: float = 0.55
 
 
 @dataclass(slots=True)
@@ -111,8 +109,6 @@ class RewardConfig:
     baseline_ev_action_tracking_w: float = 18.0
     baseline_ev_v2g_service_w: float = 18.0
     baseline_ev_v2g_action_tracking_w: float = 10.0
-    gta_precool_bonus_w: float = 0.05
-    gta_release_credit_w: float = 0.10
     soc_instant_w: float = 0.28
     action_smooth_w: float = 0.012
     ev_pen_critical: float = 80.0
@@ -128,8 +124,6 @@ class RewardConfig:
     bes_switch_w: float = 0.006
     coord_trim_penalty_w: float = 0.020
     ev_deadline_cost_w: float = 0.0
-    ev_recover_cost_w: float = 1.0
     ev_service_cost_w: float = 1.0
     ev_dissat_w: float = 1.0
-    ev_opp_cost_w: float = 1.0
     hvac_soc_drift_w: float = 0.35

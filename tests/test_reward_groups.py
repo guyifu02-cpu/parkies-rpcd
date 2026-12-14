@@ -36,15 +36,11 @@ BASELINE_REWARD_PIN = (
 #: 把被移除的 EV 分项真正变成非零的开关（只改诊断口径，不改物理）。
 REMOVED_TERMS_ON = {
     "ev_asym_pen_w": 1.0,
-    "ev_opp_cost_w": 1.0,
-    "ev_recover_cost_w": 1.0,
     "ev_service_cost_w": 1.0,
     "ev_dissat_w": 1.0,
     "ev_deadline_cost_w": 0.5,
     "ev_core_asym_keep": 1.0,
-    "ev_core_opp_keep": 1.0,
     "ev_core_dissat_keep": 1.0,
-    "ev_core_recover_keep": 1.0,
     "ev_core_service_keep": 1.0,
 }
 

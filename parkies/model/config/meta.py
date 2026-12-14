@@ -69,7 +69,7 @@ FAMILIES: Dict[str, List[str]] = {
         'internal_gain_b', 'internal_gain_scale', 'thermal_a', 'thermal_chi',
     ],
     'HVAC 预冷与释放': [
-        'gta_precool_bonus_w', 'gta_precool_temp', 'gta_release_credit_w', 'gta_release_temp',
+        'gta_precool_temp', 'gta_release_temp',
     ],
     'EV 车队与服务': [
         'ev_arrival_sigma', 'ev_carbon_quota_rate', 'ev_core_objective', 'ev_critical_window',
@@ -79,9 +79,9 @@ FAMILIES: Dict[str, List[str]] = {
         'ev_eta_ch', 'ev_eta_dis',
         'ev_grid_headroom_recover', 'ev_hard_soc_margin',
         'ev_must_charge_in_renewable_signal', 'ev_must_charge_priority', 'ev_no_trip_prob',
-        'ev_opp_cost_w', 'ev_pen_critical', 'ev_pen_critical_thr', 'ev_pen_high',
+        'ev_pen_critical', 'ev_pen_critical_thr', 'ev_pen_high',
         'ev_pen_low', 'ev_pen_low_thr', 'ev_pen_mid', 'ev_pen_mid_thr',
-        'ev_price_reference', 'ev_queue_arrival_base', 'ev_recover_cost_w', 'ev_recover_headroom_reserve',
+        'ev_price_reference', 'ev_queue_arrival_base', 'ev_recover_headroom_reserve',
         'ev_recover_headroom_util', 'ev_recover_include_hvac_headroom', 'ev_service_cost_w',
         'ev_service_flex_split', 'ev_soc_sigma',
         'ev_soft_pressure_warn_frac', 'ev_soft_pressure_warn_steps', 'ev_stochastic', 'ev_types',
@@ -145,9 +145,6 @@ FAMILIES: Dict[str, List[str]] = {
     '奖励权重': [
         'action_smooth_w', 'c_safe', 'c_terminal',
         'soc_instant_w',
-    ],
-    '前瞻项': [
-        'fwd_coeff_base', 'fwd_soc_gap_floor',
     ],
     '补贴': [
         'include_subsidy_action', 'subsidy_max',

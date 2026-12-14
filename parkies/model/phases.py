@@ -23,8 +23,8 @@
         res.ed, res.ed_pt, res.hp, res.hvac_ges_metrics, res.p_ren_surplus, res.soc_new
     阶段 4  功率平衡与排放（写入 3 个）
         carbon.cum_emission_before, carbon.em, res.gb
-    阶段 5  温度动态（写入 4 个）
-        res.Tmax0, res.Tmin0, res.cv, res.gta_phase
+    阶段 5  温度动态（写入 3 个）
+        res.Tmax0, res.Tmin0, res.cv
     阶段 6  储能 SOC 更新（写入 4 个）
         carbon.bes_carbon_saving, res.be, res.bes_terminal_dev, res.ee
     阶段 7  碳成本（写入 7 个）
@@ -200,7 +200,8 @@ def _phase_5(ctx: StepContext, res: ResourceState) -> None:
                                   ctx.data["tout"][ctx.t], ctx.data["internal"][:, ctx.t])
     ctx.env.temp = pred + ctx.cfg.thermal_chi * ctx.env.step_hvac.hvac_b * res.hp
     res.Tmin0, res.Tmax0 = _hvac.comfort_bounds(ctx.env, ctx.t)
-    res.gta_phase, Tmin, Tmax = _hvac.adjusted_comfort_band(
+    # 预冷/释放相位只影响舒适带宽度；原 gta_bonus 已随奖励精简移除，因此不再保存相位标签。
+    _, Tmin, Tmax = _hvac.adjusted_comfort_band(
         ctx.cfg.hvac, ctx.cfg.thermal_chi < 0, ctx.price, res.Tmin0, res.Tmax0)
     res.cv = step_comfort_violation(ctx.env.temp, Tmin, Tmax)
     if not res.comfort_on:

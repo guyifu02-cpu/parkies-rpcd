@@ -63,71 +63,26 @@ def _asymmetric_penalty(ctx: StepContext, costs: RewardState):
         costs.ev_asym_pen = 0.0
 
 
-def _opportunity_cost(ctx: StepContext, res: ResourceState, carbon: CarbonState):
-    # [spec:ev_service] 前瞻机会成本：诊断量，不再计入标量目标。
-    opp_cost = 0.0
-    if _ev._ev_enabled(ctx.env):
-        remain = ctx.cfg.horizon - ctx.t
-        future_i = min(ctx.t + 1, ctx.cfg.horizon - 1)
-        future_p = np.mean(ctx.data["price"][future_i:ctx.cfg.experiment.forecast_stop(ctx.t)]) if remain > 1 else ctx.data["price"][ctx.t]
-        fwd_coeff = ctx.cfg.fwd_coeff_base * (1.0 + 1.0 * min(carbon.mu / 0.8, 1.0))
-        soc_gap = max(0, ctx.env.ev.soc_ref[0] - ctx.env.soc_ev[0]) / max(
-            ctx.env.ev.types[0][1] * ctx.env.ev.types[0][2], 1
-        )
-        fwd_base = fwd_coeff * (ctx.data["price"][ctx.t] - future_p)
-        if ctx.data["price"][ctx.t] < future_p and res.ec > 0:
-            opp_cost = fwd_base * res.ec * max(soc_gap, ctx.cfg.fwd_soc_gap_floor)
-        elif res.ed > 0:
-            opp_cost = fwd_base * (-res.ed)
-        else:
-            opp_cost = fwd_base * res.ec
-        opp_cost += 0.1 * max(0, 0.5 - ctx.data["price"][ctx.t]) * max(res.ed - res.ec, 0)
-        opp_cost *= ctx.cfg.ev_opp_cost_w
-    return opp_cost
+def _shape_ev_costs(ctx: StepContext, res: ResourceState, costs: RewardState):
+    """只产诊断量：EV 服务由 E_low 硬边界保证，这些分项不再进入标量目标。
 
-
-def _thermal_bonus(ctx: StepContext, res: ResourceState):
-    # 预冷/释放热信用：诊断量，不再计入标量目标。
-    gta_bonus = 0.0
-    if res.gta_phase == "precool":
-        gta_bonus += (
-            np.maximum(res.Tmin0 - ctx.env.temp, 0).sum()
-            * ctx.cfg.gta_precool_bonus_w
-            * ctx.cfg.hvac_p_max.sum()
-            / 10.0
-        )
-    elif res.gta_phase == "release":
-        gta_bonus += (
-            np.maximum(ctx.env.temp - res.Tmax0, 0).sum()
-            * ctx.cfg.gta_release_credit_w
-            * ctx.cfg.hvac_p_max.sum()
-            / 10.0
-        )
-    return gta_bonus
-
-
-def _shape_ev_costs(ctx: StepContext, res: ResourceState, costs: RewardState, opp_cost):
-    # [spec:ev_service] 分开记录执行后缺口与队列压力，保持实验的独立消融开关。
-    # 返回的 (恢复债务, 机会成本) 只作诊断，不再进入标量目标。
+    机会成本与恢复债务的诊断值已无字段消费，随权重一起删除；保留的分项仍
+    逐项写入 RewardState 供指标表读取。
+    """
     costs.ev_safety_every_step = costs.c_safe * res.safety_gap
     if costs.instant_baseline_reward and bool(ctx.cfg.baseline_disable_ev_safety_reward):
         costs.ev_safety_every_step = 0.0
     costs.recover_deficit_sum = 0.0
     for _st in res.ev_states_post:
         costs.recover_deficit_sum += max(0.0, _st.target - _st.soc - _st.future_recover)
-    ev_recover_cost = ctx.cfg.ev_recover_cost_w * costs.recover_deficit_sum
     # [spec:ev_service] EV 截止队列压力项。
     costs.ev_deadline_cost = ctx.cfg.ev_deadline_cost_w * sum(ctx.env.queues.ev_deadline) / max(ctx.env.ev.n_types, 1)
     if (not bool(ctx.cfg.lyapunov_enabled)) and bool(ctx.cfg.baseline_disable_reward_shaping):
-        ev_recover_cost = 0.0
         costs.ev_deadline_cost = 0.0
         costs.dissat = 0.0
     if ctx.cfg.ev_core_objective:
         costs.ev_asym_pen *= getattr(ctx.cfg, "ev_core_asym_keep", 0.0)
-        opp_cost *= getattr(ctx.cfg, "ev_core_opp_keep", 0.0)
         costs.dissat *= getattr(ctx.cfg, "ev_core_dissat_keep", 0.0)
-        ev_recover_cost *= getattr(ctx.cfg, "ev_core_recover_keep", 0.0)
-    return ev_recover_cost, opp_cost
 
 
 def _baseline_service(ctx: StepContext, res: ResourceState, costs: RewardState):
@@ -287,11 +242,8 @@ def compute_reward(
     energy_cost = costs.ecost / ctx.cfg.cost_scale
     comfort = float(np.mean(res.cv)) / ctx.cfg.comfort_scale
     smooth = _smoothing_cost(ctx, intent)
-    # 诊断口径保留项：EV 服务由 E_low 硬边界保证，以下分项不再计入标量目标，
-    # 但仍逐项计算（其中三项没有对应的 RewardState 字段与指标列）。
+    # 诊断口径保留项：EV 服务由 E_low 硬边界保证，以下分项不再计入标量目标。
     _asymmetric_penalty(ctx, costs)
-    _opp_cost = _opportunity_cost(ctx, res, carbon)
-    _gta_bonus = _thermal_bonus(ctx, res)
     deg_cost_raw = (
         float(ctx.cfg.ev_deg_cost_dis) * res.ed * ctx.cfg.dt + float(ctx.cfg.ev_deg_cost_ch) * res.ec * ctx.cfg.dt
     )
@@ -309,7 +261,7 @@ def compute_reward(
             "instant_ev_service",
         )
     )
-    _ev_recover_cost, _opp_cost = _shape_ev_costs(ctx, res, costs, _opp_cost)
+    _shape_ev_costs(ctx, res, costs)
     _grid_scale = max(float(ctx.cfg.grid_scale), 1.0)
     costs.grid_peak_soft = (
         float(ctx.cfg.grid_peak_core_w) * (max(res.gb - float(ctx.cfg.grid_peak_soft_ref), 0.0) / _grid_scale) ** 2

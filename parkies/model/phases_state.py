@@ -76,7 +76,6 @@ class ResourceState:
     ev_departure_gap_now: float = field(init=False, repr=False)
     ev_ref_gap_snapshot: float = field(init=False, repr=False)
     gb: float = field(init=False, repr=False)
-    gta_phase: str = field(init=False, repr=False)
     hp: np.ndarray = field(init=False, repr=False)
     hr_b: np.ndarray = field(init=False, repr=False)
     hvac_ges_metrics: HVACGESMetrics = field(init=False, repr=False)
