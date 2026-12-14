@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 CONSTANT_FIELDS = frozenset({
-    "V_comfort",
     "action_smooth_w",
     "bes_carbon_aware_dispatch",
     "bes_carbon_discharge_floor",
@@ -39,7 +38,6 @@ CONSTANT_FIELDS = frozenset({
     "coord_qb_norm",
     "coord_qc_norm",
     "coord_qev_norm",
-    "coord_qt_norm",
     "coord_trim_penalty_w",
     "drift_scale",
     "ev_critical_window",
@@ -96,15 +94,11 @@ CONSTANT_FIELDS = frozenset({
     "gta_release_credit_w",
     "hvac_b",
     "hvac_base_in_renewable_signal",
-    "hvac_cv_queue_gain",
     "hvac_esoc_deadband",
     "hvac_esoc_max_off",
     "hvac_esoc_max_work",
     "hvac_esoc_min_off",
     "hvac_esoc_min_work",
-    "hvac_esoc_queue_decay",
-    "hvac_esoc_queue_eps",
-    "hvac_esoc_queue_gain",
     "hvac_esoc_target_off",
     "hvac_esoc_target_prework",
     "hvac_esoc_target_work",

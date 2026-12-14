@@ -18,7 +18,6 @@ class RPCDConfig:
     unified_ges_coord_enabled: bool = True
     ges_bes_recover_margin_frac: float = 0.0
     coord_qc_norm: float = 500.0
-    coord_qt_norm: float = 20.0
     coord_qb_norm: float = 80.0
     coord_qev_norm: float = 80.0
     rpcd_carbon_queue_warm_start: float = 0.0
@@ -37,8 +36,6 @@ class LyapunovConfig:
     V_fast: float = 0.2
     V_medium: float = 0.8
     V_slow: float = 8.0
-    V_comfort: float = 1.0
-    comfort_queue_gain: float = 0.25
     peak_queue_eps: float = 300.0
     drift_scale: float = 2.0
     carbon_queue_budget_mode: str = "remaining"
@@ -52,14 +49,9 @@ class LyapunovConfig:
     carbon_queue_eps: float = 2.0
     bes_queue_norm: float = 10.0
     grid_queue_norm: float = 300.0
-    queue_drift_comfort_scale: float = 1.0
     queue_drift_bes_scale: float = 0.5
     queue_drift_ev_scale: float = 0.5
     queue_drift_carbon_scale: float = 1.5
-    hvac_esoc_queue_decay: float = 0.88
-    hvac_esoc_queue_gain: float = 18.0
-    hvac_esoc_queue_eps: float = 0.015
-    hvac_cv_queue_gain: float = 8.0
     bes_queue_decay: float = 0.90
     bes_unified_queue_gain: float = 9.0
     bes_unified_queue_eps: float = 0.020

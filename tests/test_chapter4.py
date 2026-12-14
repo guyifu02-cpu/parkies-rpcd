@@ -15,7 +15,8 @@ def test_thesis_scope():
     assert set(EXPERIMENTS) == set(COLUMNS) | {"E2"}
     for name in ("E1", "E3", "E4", "E8"):
         assert EXPERIMENTS[name].methods == tuple(MAIN_METHODS)
-    sizes = {"E3": 12, "E4": 23, "E5": 32, "E6": 7, "E6b": 4, "E9": 20,
+    # E9 原 20 组 = bes/ev/carbon/comfort 四类队列 × 5 档；comfort 队列已删除，剩 15 组。
+    sizes = {"E3": 12, "E4": 23, "E5": 32, "E6": 7, "E6b": 4, "E9": 15,
              "A1": 4, "A2": 9, "A3": 9, "A4b": 16, "A5": 5, "A6b": 12}
     for name, size in sizes.items():
         assert len(EXPERIMENTS[name].resolve_cases()) == size

@@ -665,10 +665,8 @@ def test_queue_update_formula_nonnegative(env):
         e, t, cv=cv, be=0.0, em=0.0, carbon_sig=sig, subsidy_level=0.0,
         ed=0.0, bs=bs, hp=hp, pv=pv, wt=wt, gb=bs,
         ec_pt=zeros_ev, ed_pt=zeros_ev, cum_quota_after=500.0, carbon_quota_t=500.0)
-    expected_comfort = np.maximum(
-        0.0, float(cfg.hvac_esoc_queue_decay) * np.zeros(nq)
-        + np.asarray(out["hvac_arrival"]) - float(cfg.hvac_esoc_queue_eps))
-    assert np.allclose(e.queues.comfort, expected_comfort)
+    # 舒适队列已删除（舒适带由 GSAOM 每步投影保证），字段保留为恒 0 占位。
+    assert np.allclose(e.queues.comfort, np.zeros(nq))
     expected_bes = max(0.0, float(cfg.bes_queue_decay) * 0.0
                        + float(out["bes_pressure"]) - float(out["bes_eps_eff"]))
     assert e.queues.bes == pytest.approx(expected_bes)

@@ -53,10 +53,10 @@ FAMILIES: Dict[str, List[str]] = {
         'bes_unified_queue_eps', 'bes_unified_queue_gain', 'eta_ch', 'eta_dis',
     ],
     'HVAC 热模型': [
-        'hvac_b', 'hvac_base_in_renewable_signal', 'hvac_cv_queue_gain', 'hvac_esoc_deadband',
+        'hvac_b', 'hvac_base_in_renewable_signal', 'hvac_esoc_deadband',
         'hvac_esoc_in_state', 'hvac_esoc_interior_guard', 'hvac_esoc_max_off', 'hvac_esoc_max_work',
-        'hvac_esoc_min_off', 'hvac_esoc_min_work', 'hvac_esoc_queue_decay', 'hvac_esoc_queue_eps',
-        'hvac_esoc_queue_gain', 'hvac_esoc_target_off', 'hvac_esoc_target_prework',
+        'hvac_esoc_min_off', 'hvac_esoc_min_work',
+        'hvac_esoc_target_off', 'hvac_esoc_target_prework',
         'hvac_esoc_target_work', 'hvac_free_cooling_margin', 'hvac_interior_guard_gain',
         'hvac_min_ratio_work', 'hvac_min_work_extra', 'hvac_p_max', 'hvac_schedule',
         'hvac_soc_drift_w',
@@ -111,14 +111,14 @@ FAMILIES: Dict[str, List[str]] = {
         'grid_scale', 'late_window_grid_cap', 'peak_queue_eps',
     ],
     '物理常数': [
-        'V_comfort', 'V_fast', 'V_medium', 'V_slow',
+        'V_fast', 'V_medium', 'V_slow',
     ],
     '归一化尺度': [
         'comfort_scale', 'cost_scale', 'soc_scale',
     ],
     '边缘协调': [
         'coord_qb_norm', 'coord_qc_norm', 'coord_qev_norm',
-        'coord_qt_norm', 'coord_trim_penalty_w', 'marginal_ges_coord_enabled',
+        'coord_trim_penalty_w', 'marginal_ges_coord_enabled',
         'unified_ges_coord_enabled',
     ],
     '广义储能包络': [
@@ -134,7 +134,7 @@ FAMILIES: Dict[str, List[str]] = {
     ],
     'Lyapunov 队列': [
         'drift_scale', 'lyapunov_enabled', 'queue_drift_bes_scale', 'queue_drift_carbon_scale',
-        'queue_drift_comfort_scale', 'queue_drift_ev_scale', 'use_grid_queue_in_core',
+        'queue_drift_ev_scale', 'use_grid_queue_in_core',
     ],
     'RPCD 信号': [
         'rpcd_carbon_queue_daily_margin', 'rpcd_carbon_queue_warm_start', 'rpcd_net_renewable_enabled',
@@ -143,7 +143,7 @@ FAMILIES: Dict[str, List[str]] = {
         'long_term_service_projector', 'ly_safety_layer', 'safe_mode',
     ],
     '奖励权重': [
-        'action_smooth_w', 'c_safe', 'c_terminal', 'comfort_queue_gain',
+        'action_smooth_w', 'c_safe', 'c_terminal',
         'soc_instant_w',
     ],
     '前瞻项': [

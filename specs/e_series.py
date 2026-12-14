@@ -144,7 +144,7 @@ def constraint_pressure_specs() -> List[Tuple[str, str, float, Dict]]:
         specs.append(("comfort_band", f"ComfortBandNarrow_{delta:.1f}C", delta, dict(
             temp_min_work=(23.0+delta, 22.8+delta, 23.0+delta),
             temp_max_work=(26.0-delta, 25.8-delta, 26.2-delta),
-            comfort_queue_gain=0.32, carbon_daily_quota=quota, config=f"ComfortBandNarrow_{delta:.1f}C"
+            carbon_daily_quota=quota, config=f"ComfortBandNarrow_{delta:.1f}C"
         )))
 
     return specs
@@ -226,7 +226,6 @@ def safe_lyapunov_parameter_specs() -> List[Tuple[str, str, float, Dict]]:
     specs: List[Tuple[str, str, float, Dict]] = []
 
     queue_base = {
-        "comfort": ("queue_drift_comfort_scale", 1.00),
         "bes": ("queue_drift_bes_scale", 0.45),
         "ev": ("queue_drift_ev_scale", 0.75),
         "carbon": ("queue_drift_carbon_scale", 0.70),
