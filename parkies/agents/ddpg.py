@@ -3,7 +3,6 @@
 
 * 网络       -> :mod:`parkies.agents.networks`
 * 经验回放   -> :mod:`parkies.agents.replay`
-* 安全克隆   -> :mod:`parkies.agents.safe_bc`
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from parkies.agents.base import DeterministicAgent
 from parkies.agents.networks import Actor, Critic, BudgetActor
 from parkies.agents.registry import register
 from parkies.agents.optimization import optimize, training_options
-from parkies.agents.safe_bc import masked_loss
 
 
 @dataclass
@@ -39,34 +37,26 @@ class DDPGConfig:
     residual_rl: bool = False
     ref_gain: float = 1.0
     ref_dim: int = 0
-    safe_bc_enabled: bool = False
-    safe_bc_lambda: float = 0.08
-    safe_bc_start_ep: int = 20
-    safe_bc_warmup_steps: int = 400
 
     @classmethod
-    def from_cfg(cls, cfg, safe_bc: bool = False) -> "DDPGConfig":
+    def from_cfg(cls, cfg, proposed: bool = False) -> "DDPGConfig":
         """从 CampusConfig 构造：算法的超参由算法自己拥有（原先散在 train.build_agent 里）。
 
-        ``safe_bc=True`` 对应所提方法 lyddpg（聚合预算和安全蒸馏），
+        ``proposed=True`` 对应所提方法 lyddpg（聚合预算动作空间 + 论文噪声），
         ``False`` 对应基线 ddpg（保持原有 0.14/0.035/0.995 噪声设置）。
         """
         acfg = cls(
             **training_options(cfg, cls),
-            noise_std_init=float(getattr(cfg, "exp_noise_std_init", cls.noise_std_init)) if safe_bc else 0.14,
-            noise_std_min=float(getattr(cfg, "exp_noise_std_min", cls.noise_std_min)) if safe_bc else 0.035,
-            noise_decay=float(getattr(cfg, "exp_noise_decay", 0.995)) if safe_bc else 0.995,
+            noise_std_init=float(getattr(cfg, "exp_noise_std_init", cls.noise_std_init)) if proposed else 0.14,
+            noise_std_min=float(getattr(cfg, "exp_noise_std_min", cls.noise_std_min)) if proposed else 0.035,
+            noise_decay=float(getattr(cfg, "exp_noise_decay", 0.995)) if proposed else 0.995,
         )
         # 聚合预算动作空间：所提方法用广义储能聚合接口，基线走直接物理动作。
-        acfg.aggregate_budgets = safe_bc and bool(cfg.aggregate_resource_action)
-        acfg.safe_bc_enabled = acfg.aggregate_budgets and bool(getattr(cfg, "safe_bc_enabled", True))
+        acfg.aggregate_budgets = proposed and bool(cfg.aggregate_resource_action)
         # 残差强化学习：策略输出的是对规则参考净量的修正量。
         acfg.residual_rl = bool(cfg.residual_rl) and acfg.aggregate_budgets
         acfg.ref_gain = float(cfg.residual_scale)
         acfg.ref_dim = (3 if cfg.ev_enabled else 2) if acfg.residual_rl else 0
-        acfg.safe_bc_lambda = float(getattr(cfg, "safe_bc_lambda", acfg.safe_bc_lambda))
-        acfg.safe_bc_start_ep = int(getattr(cfg, "safe_bc_start_ep", acfg.safe_bc_start_ep))
-        acfg.safe_bc_warmup_steps = round(getattr(cfg, "safe_bc_warmup_steps", acfg.safe_bc_warmup_steps) / cfg.dt)
         return acfg
 
 
@@ -80,7 +70,6 @@ class DDPGAgent(DeterministicAgent):
         self.critic_t = Critic(state_dim, action_dim, cfg.hidden).to(self.device)
         self.critic_t.load_state_dict(self.critic.state_dict())
         self.opt_c = torch.optim.Adam(self.critic.parameters(), lr=cfg.critic_lr)
-        self.uses_supervision = cfg.safe_bc_enabled and cfg.safe_bc_lambda > 0.
 
     def random_action(self):
         if not self.cfg.aggregate_budgets:
@@ -98,10 +87,6 @@ class DDPGAgent(DeterministicAgent):
         noise = np.random.normal(0., self.noise_std, len(latent)).astype(np.float32)
         return self.actor.decode((latent + torch.from_numpy(noise)).clamp(-1., 1.)).numpy()
 
-    def _distill_now(self):
-        return (self.uses_supervision and self.current_ep >= self.cfg.safe_bc_start_ep
-                and self.update_steps >= self.cfg.safe_bc_warmup_steps)
-
     def _train_critic(self, batch, action):
         with torch.no_grad():
             value = self.critic_t(batch.next_states, self.actor_t(batch.next_states))
@@ -112,18 +97,15 @@ class DDPGAgent(DeterministicAgent):
 
     def _update(self) -> Dict[str, Any]:
         # Critic 始终学习实际提交给环境的动作。安全投影属于环境转移。
-        batch, meta = self._sample(targets=self._distill_now())
+        batch = self._sample()
         critic_loss = self._train_critic(batch, batch.actions)
         pred = self.actor(batch.states)
         rl = -self.critic(batch.states, pred).mean()
-        bc = masked_loss(pred, meta)
-        total = rl if bc is None else rl + self.cfg.safe_bc_lambda * bc
-        norm = optimize(self.opt_a, total, self.actor)
+        norm = optimize(self.opt_a, rl, self.actor)
         self.soft_update(self.actor_t, self.actor)
         self.soft_update(self.critic_t, self.critic)
-        return dict(ActorLoss=total.item(), CriticLoss=critic_loss.item(), RLActorLoss=rl.item(),
-                    ActorGradNorm=float(norm), SafeBCApplied=float(bc is not None),
-                    SafeBCLoss=bc.item() if bc is not None else 0., UpdateSteps=self.update_steps)
+        return dict(ActorLoss=rl.item(), CriticLoss=critic_loss.item(),
+                    ActorGradNorm=float(norm), UpdateSteps=self.update_steps)
 
     def _load_state_dict(self, state):
         if self.cfg.aggregate_budgets and state["actor"]["net.6.weight"].shape != self.actor.net[-2].weight.shape:
@@ -133,11 +115,11 @@ class DDPGAgent(DeterministicAgent):
 
 
 # ---------------------------------------------------------------------------
-# 注册：lyddpg（所提方法）与 ddpg（基线）共用 DDPGAgent，聚合策略使用净动作和安全蒸馏
+# 注册：lyddpg（所提方法）与 ddpg（基线）共用 DDPGAgent，聚合策略使用净动作与残差修正
 # ---------------------------------------------------------------------------
 @register("lyddpg")
 def _build_lyddpg(cfg, state_dim: int, device=None):
-    acfg = DDPGConfig.from_cfg(cfg, safe_bc=True)
+    acfg = DDPGConfig.from_cfg(cfg, proposed=True)
     if device:
         acfg.device = device
     return DDPGAgent(state_dim, cfg.action_dim, acfg)
@@ -145,7 +127,7 @@ def _build_lyddpg(cfg, state_dim: int, device=None):
 
 @register("ddpg")
 def _build_ddpg(cfg, state_dim: int, device=None):
-    acfg = DDPGConfig.from_cfg(cfg, safe_bc=False)
+    acfg = DDPGConfig.from_cfg(cfg, proposed=False)
     if device:
         acfg.device = device
     return DDPGAgent(state_dim, cfg.action_dim, acfg)

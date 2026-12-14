@@ -16,17 +16,9 @@ def episode_row(method, seed, episode, env, traj):
                 CheckpointViolationFOM=violation_fom(m, FeasibilityThresholds()))
 
 
-def _agent_settings(agent):
-    cfg = agent.cfg
-    return dict(SafeBCEnabled=float(getattr(cfg, "safe_bc_enabled", False)),
-                SafeBCLambda=float(getattr(cfg, "safe_bc_lambda", 0.)),
-                SafeBCStartEpisode=float(getattr(cfg, "safe_bc_start_ep", 0)),
-                SafeBCWarmupSteps=float(getattr(cfg, "safe_bc_warmup_steps", 0)))
-
-
 def validation_row(method, label, seed, agent, selection, protocol):
     return dict(selection, method=label, algo=method, seed=seed, episode=selection["CheckpointEpisode"],
-                LogType="checkpoint_eval", validation_protocol=protocol, **_agent_settings(agent))
+                LogType="checkpoint_eval", validation_protocol=protocol)
 
 
 def final_report(method, label, seed, episodes, elapsed, agent, metrics, checkpoints, log_path):
@@ -42,6 +34,6 @@ def final_report(method, label, seed, episodes, elapsed, agent, metrics, checkpo
     metrics["SelectionProtocol"] = ("feasibility_first_v1" if checkpoints.mode == "validation_3seed"
                                     else "feasibility_first_v2_same_seed_guard")
     metrics.update(method=label, algo=method, seed=seed, episodes=episodes, time=round(elapsed, 3),
-                   checkpoint=checkpoints.best.saved_path, **_agent_settings(agent),
+                   checkpoint=checkpoints.best.saved_path,
                    AgentUpdateSteps=float(agent.update_steps))
     return metrics

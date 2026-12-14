@@ -53,7 +53,6 @@ _MODEL_OPTIONS = frozenset({
 _AGENT_OPTIONS = frozenset({
     "exp_batch_size", "exp_gamma", "exp_learning_rate", "exp_noise_decay",
     "exp_noise_std_init", "exp_noise_std_min",
-    "safe_bc_enabled", "safe_bc_lambda", "safe_bc_start_ep", "safe_bc_warmup_steps",
 })
 _OPTIONAL_KEYS = _LABELS | _MODEL_OPTIONS | _AGENT_OPTIONS
 

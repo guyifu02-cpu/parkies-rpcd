@@ -46,7 +46,7 @@ class TD3Agent(DeterministicAgent):
 
     def _update(self) -> Dict[str, float]:
         self.total_it += 1
-        batch, _ = self._sample()
+        batch = self._sample()
         with torch.no_grad():
             noise = torch.randn_like(batch.actions) * self.cfg.policy_noise
             noise = noise.clamp(-self.cfg.noise_clip, self.cfg.noise_clip)
