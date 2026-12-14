@@ -49,9 +49,9 @@ style_axis = pfig_io.style_axis
 
 # high-res output + stronger sharpening, preserve vector outputs
 
-def save_all(fig, stem, note=''):
-    """图件四格式导出（唯一实现见 pfig.io），记账到共享输出上下文的清单。"""
-    pfig_io.save_to_context(fig, stem, note=note)
+# 图件导出：唯一实现见 pfig.io.save_to_context（记账到共享输出上下文的清单）。
+# 与 BASE 原先那份逐字相同的包装收敛为同一份实现。
+save_all = pfig_io.save_to_context
 
 # ---------- helper redraws with stronger line/font ----------
 # 分组聚合：唯一实现见 pfig.io（E34 与 BASE 原实现逐字相同，收敛为一份）

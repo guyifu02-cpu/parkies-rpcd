@@ -73,14 +73,11 @@ MECH_COLORS = {
     'M0_ActorOnly': '#BAB0AC', 'M1_AddQueues': '#4E79A7', 'M2_AddMarginalCoordinator': '#59A14F', 'M3_Full_QueueCoordSafety': '#D62728'
 }
 
-def save_all(fig, stem, note=''):
-    """图件四格式导出：唯一实现见 pfig.io（按共享输出上下文记账）。
-
-    出图目录与清单来自 pfig.io 的共享输出上下文：BASE 单独运行时指向
-    _raw_base，E34 装配时切到 E 出图目录。旧实现是在运行时改写
-    base.OUT_ROOT / base.manifest / base.save_all，这里换成显式的共享单例。
-    """
-    pfig_io.save_to_context(fig, stem, note=note)
+# 图件导出：唯一实现见 pfig.io.save_to_context（按共享输出上下文记账）。
+# BASE 与 E34 原先各写一份逐字相同的包装，这里直接绑定同一份实现：
+# 出图目录与清单来自 pfig.io 的共享输出上下文——BASE 单独运行时指向
+# _raw_base，E34 装配时切到 E 出图目录。
+save_all = pfig_io.save_to_context
 
 # 网格样式统一走 pfig.io（E34 自 V34.1 起在运行时也是这一口径）
 style_grid = pfig_io.style_grid

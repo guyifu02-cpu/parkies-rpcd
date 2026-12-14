@@ -5,10 +5,16 @@
 ``_impl/e_series`` 与 ``_impl/a_series`` 的多个实现模块里各写一份，
 网格配色/线宽与落盘流程高度重复。这里只保留一份，各模块 import 使用。
 
-同时收拢了三类真·重复实现：
+同时收拢了四类真·重复实现：
   1. zip 内读 CSV 的三种写法（按后缀找成员 / 按内路径读 / 批量读）；
   2. 按 (method, episode) 分组的 ``aggregate_mean_std``；
-  3. A1/A2 与 A3 两份逐字相同的拼版（contact sheet）函数。
+  3. A1/A2 与 A3 两份逐字相同的拼版（contact sheet）函数；
+  4. A1/A2 与 A3 两份逐字相同的网格分派 ``_grid``（见 ``apply_grid``）。
+
+本轮再收拢三处：
+  5. BASE 与 E34 两份逐字相同的 ``save_all`` 包装（改用本文件的 ``save_to_context``）；
+  6. A1/A2 的 ``norm_score`` 与 A3 的 ``score``：同一个 min-max 指标（见 ``minmax_score``）；
+  7. A1/A2、A3、ASER 三模块重复定义的基色（见 ``PALETTE``）。
 
 语义确实不同的变体（A1/A2/A3 模板里带 ``out_dir`` 参数、只出三格式的
 ``save_all``；A1/A2/A3 更浅的 ``#E7EAF0`` 网格）没有强行合并，仍在原模块内
@@ -27,6 +33,19 @@ from PIL import Image, ImageDraw
 from . import paths
 from . import style as py_style
 
+# ---------------- 共用配色（A 系列三模块口径一致的基色） ----------------
+#: A1/A2、A3、ASER 三个模块逐字相同的基色；模块私有的灰/深色等仍留在各自 COL 里。
+#: （ASER 的 purple 是 #8F73C5，与 A1/A2、A3 的 #B07AA1 不同，故 ASER 侧显式覆盖。）
+PALETTE = {
+    "blue":   "#4E79A7",
+    "orange": "#F28E2B",
+    "green":  "#59A14F",
+    "red":    "#E15759",
+    "teal":   "#76B7B2",
+    "purple": "#B07AA1",
+}
+
+
 # ---------------- 统一网格（E/A 系列共用口径） ----------------
 GRID_COLOR = "#d9d9d9"
 GRID_LINEWIDTH = 0.80
@@ -42,6 +61,16 @@ def style_grid(ax, axis: str = "both") -> None:
 
 #: ``style_axis`` 是历史命名，行为与 ``style_grid`` 完全一致
 style_axis = style_grid
+
+
+def apply_grid(grid_fn, fallback, ax, axis: str = "both") -> None:
+    """施加网格：优先用上层显式传入的 ``grid_fn``，否则用本模块默认实现。
+
+    A1/A2 与 A3 两个模块原本各写一份逐字相同的 ``_grid``（只有默认网格实现不同：
+    A1/A2 为 #E7EAF0/0.8pt，A3 为 #E7EAF0/0.75pt），这里收敛为一份；两个模块
+    各自的 ``style_grid`` 仍作为默认口径保留，行为不变。
+    """
+    (grid_fn or fallback)(ax, axis=axis)
 
 
 # ---------------- 归档读取（zip / 目录通用） ----------------
@@ -111,6 +140,22 @@ def aggregate_mean_std(df, value_col):
     g = df.groupby(['method', 'episode'])[value_col].agg(['mean', 'std']).reset_index()
     g['std'] = g['std'].fillna(0)
     return g
+
+
+def minmax_score(s, higher_better: bool):
+    """min-max 归一化到 0-100；``higher_better=False`` 时反向（越小越好→分越高）。
+
+    A1/A2 的 ``norm_score`` 与 A3 的 ``score`` 是同一个指标的两份实现，这里
+    收敛为一份（A3 版多一步 ``to_numeric``，对已数值化的列结果完全一致）。
+    """
+    import numpy as np
+    import pandas as pd
+
+    s = pd.to_numeric(s, errors='coerce').astype(float)
+    if float(s.max() - s.min()) < 1e-12:
+        return pd.Series(np.full(len(s), 50.0), index=s.index)
+    out = 100.0 * (s - s.min()) / (s.max() - s.min())
+    return out if higher_better else 100.0 - out
 
 
 # ---------------- 拼版预览（contact sheet） ----------------
