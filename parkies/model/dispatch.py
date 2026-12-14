@@ -1,4 +1,10 @@
-"""把策略意图转为资源功率，依次完成经济协调、安全投影、执行和能量记账。"""
+"""把策略意图转为资源功率，依次完成经济协调、安全投影、执行和能量记账。
+
+HVAC 最终物理投影的归属是唯一的：安全层 HVAC 守卫启用时由 ``project_hvac``
+在安全层完成（协调器 ``_dispatch_result(guard_hvac=False)`` 不再重复裁剪）；
+安全层关闭或 HVAC 守卫关闭的消融路径由协调器完成。包络把同一物理带随
+``GESEnvelope`` 带出，两条路径都不再重算热平衡/舒适带。
+"""
 
 from __future__ import annotations
 
@@ -81,6 +87,11 @@ def _decode_budgets(ctx: StepContext, intent: ActionState, res: ResourceState, b
     return budgets
 
 
+def _safety_hvac_guard_active(ctx: StepContext) -> bool:
+    """安全层是否会执行 HVAC 最终守卫（用于确定最终物理投影的唯一归属）。"""
+    return bool(ctx.env._gsaom_is_active() and ctx.cfg.gsaom_hvac_guard_enabled)
+
+
 def _coordinate(
     ctx: StepContext,
     intent: ActionState,
@@ -90,7 +101,10 @@ def _coordinate(
     budgets,
     ev_actions,
 ):
-    if bool(ctx.cfg.unified_ges_coord_enabled) and bool(ctx.cfg.marginal_ges_coord_enabled):
+    marginal_on = bool(ctx.cfg.unified_ges_coord_enabled) and bool(ctx.cfg.marginal_ges_coord_enabled)
+    if marginal_on:
+        # 安全层启用 HVAC 守卫时，最终物理投影由 project_hvac 统一完成；
+        # 协调器只保证分配落在包络导出的可行像内，不再重复裁剪。
         res.hp, res.bc, res.bd, ev_actions, audit.coord_diag = _coord.marginal_algorithm(
             ctx.env,
             ctx.t,
@@ -109,6 +123,7 @@ def _coordinate(
             hvac_enabled=bool(res.hvac_enabled),
             comfort_on=bool(res.comfort_on),
             hvac_min=float(res.hvac_min),
+            guard_hvac=not _safety_hvac_guard_active(ctx),
         )
     else:
         audit.coord_diag = {
@@ -144,6 +159,7 @@ def _coordinate(
             price=ctx.price,
             mu=carbon.mu,
             subsidy=intent.subsidy_level,
+            bes_floor=intent.pre_bes_envlp.bes_low,
         )
     charge, discharge = _coord._estimate_ev_step_power_by_type(
         ctx.env, ctx.t, ev_actions, ctx.price, carbon.mu, intent.subsidy_level
@@ -155,6 +171,11 @@ def _project_safely(
     ctx: StepContext, intent: ActionState, res: ResourceState, carbon: CarbonState, audit: AuditState, ev_actions
 ):
     """按 EV、BES、HVAC、碳预算顺序投影。任一投影失败都禁止推进物理状态。"""
+    envlp = intent.pre_bes_envlp
+    marginal_on = bool(ctx.cfg.unified_ges_coord_enabled) and bool(ctx.cfg.marginal_ges_coord_enabled)
+    # 协调器已跳过 HVAC 投影时，由安全层吸收协调器的比例归一与唯一一次物理投影；
+    # 协调器关闭的路径（direct_budgets）已自行投影，安全层只做恒等校验。
+    absorbs_hvac = marginal_on and _safety_hvac_guard_active(ctx)
     with guard_step(ctx.env, "ev"):
         ev_actions, audit.gsaom_ev_diag = ctx.env.gsaom.project_ev(
             ctx.t, ev_actions, price=ctx.price, mu=carbon.mu, states=res.ev_states_pre
@@ -163,14 +184,22 @@ def _project_safely(
             raise ValueError("invalid EV projection")
         audit.coord_diag.update(audit.gsaom_ev_diag)
     with guard_step(ctx.env, "bes"):
-        res.bc, res.bd, audit.gsaom_bes_diag = ctx.env.gsaom.project_bes(ctx.t, res.bc, res.bd)
+        res.bc, res.bd, audit.gsaom_bes_diag = ctx.env.gsaom.project_bes(
+            ctx.t, res.bc, res.bd, envelope=envlp
+        )
         if not np.isfinite([res.bc, res.bd]).all():
             raise ValueError("invalid BES projection")
         audit.coord_diag.update(audit.gsaom_bes_diag)
         res.bes_required_now = max(res.bes_required_now, ctx.env._gsaom_bes_required_charge_kw)
     with guard_step(ctx.env, "hvac"):
         res.hp, audit.gsaom_hvac_diag = ctx.env.gsaom.project_hvac(
-            ctx.t, res.hp, hvac_enabled=res.hvac_enabled, comfort_on=res.comfort_on, hvac_min=res.hvac_min
+            ctx.t,
+            res.hp,
+            hvac_enabled=res.hvac_enabled,
+            comfort_on=res.comfort_on,
+            hvac_min=res.hvac_min,
+            hvac_band=envlp.hvac_band,
+            absorbs_coordinator=absorbs_hvac,
         )
         if np.shape(res.hp) != (ctx.n_buildings,) or not np.isfinite(res.hp).all():
             raise ValueError("invalid HVAC projection")
@@ -190,6 +219,7 @@ def _project_safely(
             mu=carbon.mu,
             subsidy=intent.subsidy_level,
             states=res.ev_states_pre,
+            envelope=envlp,
         )
         audit.coord_diag.update(audit.gsaom_diag)
         if (
