@@ -578,6 +578,9 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
 
     防的回归：(a) episode 间队列残留；(b) snapshot 返回视图导致漂移用到被改写的 q；
     (c) 影子价归一化/上限（3.0）漂移，或空 EV 队列时除零。
+
+    舒适队列已删除（舒适带由 GSAOM 每步投影保证）：comfort 只剩恒 0 占位，
+    影子价 qT 恒为 0，不再进入观测、漂移与协调器排序。
     """
     from parkies.model.constraints.queues import LyapunovQueues
 
@@ -589,8 +592,9 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
     q.ev_deadline = [4.0, 5.0]
     q.ev_demand = [6.0]
     snap = q.snapshot()
-    snap["comfort"][0] = 999.0
-    assert q.comfort[0] == 5.0, "snapshot 必须返回副本，不能是队列视图"
+    assert "comfort" not in snap, "快照只保留跨时段累积队列"
+    snap["ev_deadline"][0] = 999.0
+    assert q.ev_deadline[0] == 4.0, "snapshot 必须返回副本，不能是队列视图"
     assert isinstance(snap["bes"], float) and snap["bes"] == 8.0
 
     # 复位：按新的 n_clusters / n_ev_types 重建，全部归零。
@@ -615,22 +619,23 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
     q_off.reset(n_clusters=1, n_ev_types=0)
     assert q_off.carbon == 0.0
 
-    # 影子价口径：min(均值/尺度, 3.0)，四个分量各自独立。
+    # 影子价口径：min(均值/尺度, 3.0)，各分量各自独立。
     q.reset(n_clusters=3, n_ev_types=4)
     q.comfort = np.array([40.0, 0.0, 10.0])
     q.bes, q.carbon = 160.0, 1000.0
     q.ev_deadline = [80.0, 40.0, 0.0, 0.0]
     sp = q.shadow_prices()
     assert sp["qC"] == pytest.approx(min(1000.0 / float(cfg.coord_qc_norm), 3.0))
-    assert sp["qT"] == pytest.approx(min(float(np.mean([40.0, 0.0, 10.0])) / float(cfg.coord_qt_norm), 3.0))
+    assert sp["qT"] == 0.0, "舒适队列已删除，影子价 qT 必须恒为 0"
     assert sp["qB"] == pytest.approx(min(160.0 / float(cfg.coord_qb_norm), 3.0))
     assert sp["qE"] == pytest.approx(min(30.0 / float(cfg.coord_qev_norm), 3.0))
-    # 上限 3.0：任意大积压都不得越界。
+    # 上限 3.0：任意大积压都不得越界（qT 不在此列，它已不是队列）。
     q.comfort = np.full(3, 1e6)
     q.bes = q.carbon = 1e6
     q.ev_deadline = [1e6] * 4
     sp_cap = q.shadow_prices()
-    assert all(v == pytest.approx(3.0) for v in sp_cap.values())
+    assert all(sp_cap[k] == pytest.approx(3.0) for k in ("qC", "qB", "qE"))
+    assert sp_cap["qT"] == 0.0
     # 空 EV 车型列表：qE 必须为 0 而不是除零/NaN。
     q.ev_deadline = []
     assert q.shadow_prices()["qE"] == 0.0
@@ -717,7 +722,8 @@ def test_drift_signs_aggregation_and_queue_scaling(env):
     """
     cfg, e = env
     e.reset()
-    prev = {"comfort": np.zeros(3), "bes": 0.0, "carbon": 0.0, "grid": 0.0,
+    # 舒适队列已删除：快照只剩跨时段累积队列。
+    prev = {"bes": 0.0, "carbon": 0.0, "grid": 0.0,
             "peak": 0.0, "ev_deadline": [0.0, 0.0, 0.0, 0.0]}
     cfg_nogrid = copy.copy(cfg)
     cfg_nogrid.use_grid_queue_in_core = False
@@ -732,11 +738,11 @@ def test_drift_signs_aggregation_and_queue_scaling(env):
         assert drift_zero[key] == pytest.approx(0.0, abs=1e-12), f"{key} 不应有常数项"
 
     prev2 = dict(prev)
-    prev2["comfort"] = np.array([40.0, 10.0, 20.0])
     prev2["bes"] = 80.0
     prev2["carbon"] = 100.0
     drift = e.queues.drift(prev2, cfg=cfg_nogrid, **common)
-    assert drift["dcomfort"] > 0.0, "舒适到达压力高于松弛时漂移应为正"
+    # 舒适漂移已删除：舒适带由安全层 GSAOM 每步投影保证，不再有虚拟队列。
+    assert drift["dcomfort"] == 0.0, "舒适队列删除后不得再有舒适漂移分量"
     assert drift["dca"] < 0.0, "排放低于配额（预算有余量）时碳漂移必须为负"
     assert drift["dg"] == 0.0 and drift["dpeak"] == 0.0
     assert drift["d_coupled"] == pytest.approx(

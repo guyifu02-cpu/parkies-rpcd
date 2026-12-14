@@ -1,8 +1,8 @@
-"""Lyapunov 虚拟队列层：四类核心队列 + 四条诊断队列。
+"""Lyapunov 虚拟队列层：三类跨时段累积队列 + 四条诊断队列。
 
 设计约定
 --------
-1. **核心四类**（论文 §4.3.1）:comfort / bes / ev_deadline / carbon
+1. **核心三类**（论文 §4.3.1）:bes / ev_deadline / carbon
    它们进入奖励漂移、状态观测与协调器影子价。
 2. **诊断四类**:ev_demand / grid / peak / subsidy
    只进状态与诊断量，不进漂移。
@@ -10,6 +10,22 @@
    其中 a 是本步"到达压力"，ε 是允许松弛。
 4. **同一队列在三个消费者（状态 / 影子价 / 漂移）上使用同一套尺度**，
    尺度由 QueueSpec.norm 给出（当前先沿用 config 的 coord_*_norm）。
+5. **只保留跨时段累积约束**：能在同一时刻由物理/投影直接保证的约束
+   不再设虚拟队列（逐队列判定见 docs/队列职责.md）。
+
+已删除的队列
+------------
+[spec:comfort] HVAC 舒适队列：
+   舒适带由安全层 GSAOM 每步即时投影保证（constraints/safety.py
+   project_hvac → resources/hvac._project_hvac_physical_ratio →
+   comfort_ratio_bounds），执行步温度必然落在 [Tmin, Tmax] 内，
+   于是"舒适违约累积"在提出方法下恒为 0；队列里剩下的 ESOC 低位压力
+   已被观测里的 ESOC 特征（ges.state_features）和奖励里的瞬时 ESOC
+   漂移项（reward.hvac_soc_drift_cost）覆盖。舒适影子价 qT 也不再进入
+   任何排序（协调器只消费 qC / qE）。
+   兼容处理：队列字段 comfort 保留为恒 0 占位数组、影子价 qT 恒为 0.0，
+   以便 coordination/signals.py、framework/pure_lyap.py 和指标列 q_hvac
+   继续按原样读取；占位值不参与任何更新、漂移与观测。
 """
 from __future__ import annotations
 
@@ -34,16 +50,19 @@ class QueueSpec:
     core: bool = True     # 是否进入 Lyapunov 漂移
 
 
-#: 论文 §4.3.1 的四条核心队列
-CORE_QUEUES = ("comfort", "bes", "ev_deadline", "carbon")
+#: 论文 §4.3.1 的核心队列：只保留跨时段累积约束
+#: （bes 恢复债务 / ev_deadline 服务欠账 / carbon 碳预算累计）
+CORE_QUEUES = ("bes", "ev_deadline", "carbon")
 
 #: 只进状态与诊断的四条队列
 DIAG_QUEUES = ("ev_demand", "grid", "peak", "subsidy")
 
+#: 已被硬投影保证、因而不再设虚拟队列的约束（字段保留为恒 0 占位）
+REMOVED_QUEUES = ("comfort",)
+
 
 #: 状态观测里各队列的归一化尺度（集中定义，避免魔数散落）
 QUEUE_OBS_NORM = {
-    "comfort": 40.0,        # q_comfort / 40
     "bes": 120.0,           # q_bes / 120
     "carbon_state": 50.0,   # 碳因子特征
     "carbon_queue": 200.0,  # 碳队列积压
@@ -80,6 +99,8 @@ class LyapunovQueues:
         """每个 episode 开始时复位全部队列。"""
         self.n_clusters = int(n_clusters)
         self.n_ev_types = int(n_ev_types)
+        # comfort 队列已删除（舒适带由 GSAOM 每步投影保证）：恒 0 占位，
+        # 仅供 coordination/signals.py、framework/pure_lyap.py 与指标列读取。
         self.comfort = np.zeros(self.n_clusters)
         self.bes = 0.0
         self.grid = 0.0
@@ -96,7 +117,6 @@ class LyapunovQueues:
     def snapshot(self) -> Dict[str, object]:
         """步前快照，供 Lyapunov 漂移（drift 用 q(t) 而非 q(t+1)）。"""
         return {
-            "comfort": self.comfort.copy(),
             "bes": float(self.bes),
             "carbon": float(self.carbon),
             "grid": float(self.grid),
@@ -111,13 +131,13 @@ class LyapunovQueues:
         """四类核心队列的归一化影子价格（上限 3.0），供协调器共用。"""
         cfg = self.cfg
         qC = min(float(self.carbon) / max(float(cfg.coord_qc_norm), 1.0), 3.0)
-        qT = min(float(np.mean(self.comfort if len(self.comfort) else np.zeros(1)))
-                 / max(float(cfg.coord_qt_norm), 1.0), 3.0)
         qB = min(float(self.bes) / max(float(cfg.coord_qb_norm), 1.0), 3.0)
         qE_vals = np.asarray(self.ev_deadline, dtype=float).reshape(-1)
         qE = (min(float(np.mean(qE_vals)) / max(float(cfg.coord_qev_norm), 1.0), 3.0)
               if qE_vals.size else 0.0)
-        return {"qC": qC, "qT": qT, "qB": qB, "qE": qE}
+        # qT 恒为 0：舒适队列已删除（舒适带由 GSAOM 每步投影保证），该约束
+        # 不再有影子价；键名保留是因为 coordination/signals.py 直接取它。
+        return {"qC": qC, "qT": 0.0, "qB": qB, "qE": qE}
 
 
     def drift(self, prev, *, cfg, n_ev_types: int, ev_deadline_norm_mean: float,
@@ -127,17 +147,15 @@ class LyapunovQueues:
         """一步 Lyapunov 漂移（自 phases._phase_11 逐字迁出）。
 
         每项 = 上一步队列 q(t) × 本步净到达 (a − ε)，再乘 V_* 权重与资源尺度。
-        核心四项与 CORE_QUEUES 一一对应；电网/峰值仅在 use_grid_queue_in_core 时计入。
+        核心三项与 CORE_QUEUES 一一对应；电网/峰值仅在 use_grid_queue_in_core 时计入。
+        舒适漂移已删除：舒适带由安全层 GSAOM 每步即时投影保证。
         """
         drift_scale = cfg.drift_scale
-        nq = len(prev["comfort"])
 
-        # ---- ① HVAC 舒适 ----
-        _hvac_eps_eff = float(cfg.hvac_esoc_queue_eps)
-        dcomfort = sum(prev["comfort"][i] * (float(hvac_arrival[i]) - _hvac_eps_eff)
-                       for i in range(nq))
-        dcomfort = (dcomfort * cfg.V_comfort * cfg.comfort_queue_gain
-                    * float(cfg.queue_drift_comfort_scale) / max(nq, 1))
+        # ---- ① 舒适漂移已删除 ----
+        # 舒适带由安全层 GSAOM 每步即时投影保证（constraints/safety.py），
+        # 该约束不再需要虚拟队列。hvac_arrival 仅为兼容调用方保留，不参与漂移。
+        dcomfort = 0.0
 
         # ---- ② BES 终端恢复 ----
         _bes_need = float(bes_pressure) - float(bes_eps_eff)
@@ -242,10 +260,13 @@ class LyapunovQueues:
         dissat = cfg.ev_dissat_w * sum(
             0.1 * np.log(1 + max(q, 0)) for q in self.ev_demand if q > 0)
 
-        # ==================== ④ HVAC 舒适队列 ====================
+        # ==================== ④ HVAC 舒适队列（已删除）====================
         # [spec:comfort] 口径 = step_comfort_violation(temp, 工作带)；
         # 队列字段 comfort；阈值字段 comfort_violation。
-        # 由"ESOC 低位压力"与"实际舒适违约"两部分组成，按簇（或楼栋）分别累计。
+        # 舒适带由安全层 GSAOM 每步即时投影保证（constraints/safety.py
+        # project_hvac），该约束不再设虚拟队列：comfort 保持恒 0 占位。
+        # 这里只保留瞬时的 ESOC 低位压力（仍进观测的 ESOC 特征与奖励的
+        # 瞬时 ESOC 漂移项）；hvac_arrival 恒为 0，长度保持簇数口径。
         nq = cfg.n_clusters if env.use_clusters else cfg.n_buildings
         _hvac_queue_arrival = np.zeros(nq, dtype=float)
         _hvac_queue_pressure = np.zeros(nq, dtype=float)
@@ -254,14 +275,6 @@ class LyapunovQueues:
                 env, min(t + 1, cfg.horizon - 1))
         except Exception:
             _hvac_queue_pressure = np.zeros(nq, dtype=float)
-        decay, weight = queue_coefficients(cfg.hvac_esoc_queue_decay, cfg.dt)
-        for i in range(nq):
-            m = env.cl == i
-            ccv = float(cv[m].sum()) if m.sum() > 0 else 0.0
-            _hvac_queue_arrival[i] = (float(cfg.hvac_esoc_queue_gain) * float(_hvac_queue_pressure[i])
-                                      + float(cfg.hvac_cv_queue_gain) * ccv)
-            self.comfort[i] = max(0.0, decay * self.comfort[i]
-                                    + _hvac_queue_arrival[i] * weight - cfg.hvac_esoc_queue_eps * weight)
 
         # ==================== ⑤ 诊断队列（不进漂移）====================
         subsidy_cost_total = subsidy_level * ed * cfg.dt
