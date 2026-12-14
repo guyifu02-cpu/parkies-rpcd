@@ -59,7 +59,8 @@ class DDPGConfig:
         )
         # 聚合预算动作空间：所提方法用广义储能聚合接口，基线走直接物理动作。
         acfg.aggregate_budgets = safe_bc and bool(cfg.aggregate_resource_action)
-        acfg.safe_bc_enabled = acfg.aggregate_budgets and bool(getattr(cfg, "safe_bc_enabled", True))
+        # Safe-BC 消融：默认关闭，只有显式覆盖才启用（对照实验用）。
+        acfg.safe_bc_enabled = acfg.aggregate_budgets and bool(getattr(cfg, "safe_bc_enabled", False))
         # 残差强化学习：策略输出的是对规则参考净量的修正量。
         acfg.residual_rl = bool(cfg.residual_rl) and acfg.aggregate_budgets
         acfg.ref_gain = float(cfg.residual_scale)
