@@ -92,10 +92,8 @@ def _headroom_inputs(env, ks):
     pv_raw = data.get("pv", np.zeros(cfg.horizon)) if isinstance(data, dict) else np.zeros(cfg.horizon)
     pv = np.asarray(pv_raw, dtype=float)[kk]
     wt = np.asarray(getattr(env, "wt_power", np.zeros(cfg.horizon)), dtype=float)[kk]
-    if bool(cfg.ev_recover_include_hvac_headroom):
-        hvac = _hvac_res.comfort_neutral_baseline_power_series(env, kk)
-    else:
-        hvac = np.zeros(kk.size, dtype=float)
+    # 恢复余量始终计入 HVAC 中性基线（原 ev_recover_include_hvac_headroom 恒真）。
+    hvac = _hvac_res.comfort_neutral_baseline_power_series(env, kk)
     caps = [env._grid_import_cap(int(k)) for k in kk]
     return {int(k): (float(base[i]), float(pv[i]), float(wt[i]), float(hvac[i]), float(caps[i]))
             for i, k in enumerate(kk)}
@@ -118,7 +116,7 @@ def _ev_grid_headroom(env, t: int) -> float:
             base = 0.0
         pv = float(env.data.get("pv", np.zeros(cfg.horizon))[k]) if isinstance(getattr(env, "data", None), dict) else 0.0
         wt = float(getattr(env, "wt_power", np.zeros(cfg.horizon))[k])
-        hvac = _hvac_res._hvac_neutral_baseline_sum(env, k) if bool(cfg.ev_recover_include_hvac_headroom) else 0.0
+        hvac = _hvac_res._hvac_neutral_baseline_sum(env, k)
         cap = env._grid_import_cap(k)
     cap = cap - float(cfg.ev_recover_headroom_reserve)
     inflexible_import = max(0.0, base + hvac - pv - wt)

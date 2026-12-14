@@ -161,9 +161,12 @@ class CarbonLoadController:
         return float(after - before)
 
     def carbon_tax_cost(self, carbon_model: Any, emission: float) -> float:
-        if not bool(self.cfg.carbon_tax_enabled):
-            return 0.0
-        return float(getattr(carbon_model, "tax_rate", 0.0)) * float(emission)
+        """碳税恒关（原 carbon_tax_enabled 从未启用，开关与税率参数已删）。
+
+        保留接口与输出列 `carbon_tax`（恒 0），供 trajectory_export 的净成本
+        合成与论文列口径继续读取。
+        """
+        return 0.0
 
     def objective_carbon_cost(self, trade_step: float, tax_step: float) -> float:
         scale = max(float(self.cfg.carbon_cost_scale), 1.0)

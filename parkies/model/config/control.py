@@ -12,7 +12,6 @@ class RPCDConfig:
     renewable_high_quantile: float = 0.70
     renewable_curtail_scale: float = 100.0
     renewable_intensity_blend: float = 0.25
-    rpcd_net_renewable_enabled: bool = True
     renewable_net_margin_tol: float = 0.05
     unified_ges_coord_enabled: bool = True
     ges_bes_recover_margin_frac: float = 0.0
@@ -39,8 +38,6 @@ class LyapunovConfig:
     ev_deadline_queue_gain: float = 100.0
     ev_deadline_queue_decay: float = 0.65
     lyapunov_enabled: bool = True    # True=LyDDPG, False=DDPG/TD3 (no drift)
-    carbon_queue_eps: float = 2.0
-    bes_queue_norm: float = 10.0
     grid_queue_norm: float = 300.0
     queue_drift_bes_scale: float = 0.5
     queue_drift_ev_scale: float = 0.5
@@ -49,7 +46,6 @@ class LyapunovConfig:
     bes_unified_queue_gain: float = 9.0
     bes_unified_queue_eps: float = 0.020
     bes_queue_ramp_floor: float = 0.35
-    bes_queue_capacity_norm: bool = True
 
 
 @dataclass(slots=True)
@@ -58,24 +54,15 @@ class SafetyConfig:
 
     ly_safety_layer: bool = True
     safe_mode: str = "lite"
-    gsaom_enabled: bool = True
-    gsaom_carbon_guard_enabled: bool = True
     gsaom_carbon_guard_quota_relax: float = 1.00
     gsaom_carbon_guard_safety_margin: float = 0.0
     gsaom_carbon_guard_min_mu: float = 0.05
-    gsaom_carbon_trim_ev_first: bool = True
-    gsaom_carbon_trim_bes: bool = True
     gsaom_carbon_path_strict: bool = False
-    gsaom_ev_guard_enabled: bool = True
-    gsaom_bes_guard_enabled: bool = True
     gsaom_bes_guard_margin_kwh: float = 0.0
     gsaom_hvac_guard_enabled: bool = True
-    gsaom_hvac_guard_use_interior: bool = True
-    gsaom_apply_to_lyapunov_only: bool = True
     gsaom_carbon_guard_eps_kw: float = 1e-6
     gsaom_ev_guard_eps_kw: float = 1e-6
     gsaom_bes_guard_eps_kw: float = 1e-6
-    gsaom_bes_guard_allow_terminal_discharge: bool = True
     gsaom_hvac_guard_eps_kw: float = 1e-6
     gsaom_hvac_guard_interior_gain: float = 0.18
 

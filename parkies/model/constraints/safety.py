@@ -123,7 +123,7 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     actions = [float(x) for x in list(ev_actions)]
     if len(actions) != n or not np.isfinite(actions).all():
         raise ValueError("Invalid EV actions for this fleet")
-    active = env._gsaom_is_active() and cfg.gsaom_ev_guard_enabled
+    active = env._gsaom_is_active()
     if not active or n <= 0:
         return actions, diag
 
@@ -208,7 +208,7 @@ def project_bes(env, t: int, bc: float, bd: float, *, envelope=None):
         "BESGuardRecoverableUpper": 0.0,
         "BESGuardChargeAddKW": 0.0,
     }
-    active = env._gsaom_is_active() and bool(cfg.gsaom_bes_guard_enabled)
+    active = env._gsaom_is_active()
     if not active:
         try:
             env._gsaom_bes_required_charge_kw = float(max(bc, 0.0)) if float(bc) > 0 else 0.0
@@ -264,7 +264,7 @@ def project_bes(env, t: int, bc: float, bd: float, *, envelope=None):
             trim_ch_kw = min(bc1, surplus / max(eta_ch * dt, 1e-9))
             bc1 -= trim_ch_kw
             surplus = max(0.0, surplus - trim_ch_kw * eta_ch * dt)
-        if surplus > 1e-9 and bool(cfg.gsaom_bes_guard_allow_terminal_discharge):
+        if surplus > 1e-9:
             add_dis_kw = min(max(pmax - bd1, 0.0), surplus * eta_dis / max(dt, 1e-9))
             bd1 += add_dis_kw
         diag["GSAOMBESGuardTriggered"] = 1
@@ -360,7 +360,7 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
     diag["HVACGuardPowerBeforeKW"] = float(np.sum(hp0))
     # Optional interior ESOC guard, mirroring the earlier HVAC interior guard
     # but applied after GES coordination as the final HVAC GSAOM step.
-    if bool(cfg.gsaom_hvac_guard_use_interior) and bool(hvac_enabled) and bool(comfort_on):
+    if bool(hvac_enabled) and bool(comfort_on):
         try:
             hr2, _esoc_b = _hvac.interior_ratio(
                 env, t, hr1, hvac_min, cfg.gsaom_hvac_guard_interior_gain, clip_esoc=True)
@@ -414,7 +414,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
         "CarbonGuardEmissionReduction": 0.0,
         "CarbonGuardEVFlexTrimKW": 0.0,
     }
-    active = env._gsaom_is_active() and cfg.gsaom_carbon_guard_enabled
+    active = env._gsaom_is_active()
     if not active:
         return hp, float(bc), float(bd), list(ev_actions), diag
 
@@ -454,14 +454,12 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
     # 1) Trim nonurgent EV flexible charging first.
     try:
         must_env = getattr(envelope, "ev_must_ch_by_type", None) if envelope is not None else None
-        if bool(cfg.ev_service_flex_split):
-            if must_env is not None and len(must_env) == len(ev_actions):
-                # 包络已由同一批 EVControlState 算出强制充电量（= urgent_kw），复用。
-                must = np.asarray(must_env, dtype=float).copy()
-            else:
-                must = _ev._ev_must_charge_power_by_type(env, t, states)
+        # 服务必需充电拆分始终启用（原 ev_service_flex_split 恒真，开关已删）。
+        if must_env is not None and len(must_env) == len(ev_actions):
+            # 包络已由同一批 EVControlState 算出强制充电量（= urgent_kw），复用。
+            must = np.asarray(must_env, dtype=float).copy()
         else:
-            must = np.zeros(len(ev_actions))
+            must = _ev._ev_must_charge_power_by_type(env, t, states)
         if len(must) < len(ev_actions):
             must = np.resize(np.asarray(must, dtype=float), len(ev_actions))
         # EV GSAOM may have raised the true departure-consistent required
@@ -476,28 +474,27 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
             _record_guard_failure(env, "carbon_must_fallback")
             raise
         order = sorted(range(len(ev_actions)), key=lambda i: max(ch0[i] - (must[i] if i < len(must) else 0.0), 0.0), reverse=True)
-        if bool(cfg.gsaom_carbon_trim_ev_first):
-            for i in order:
-                if need_kw <= float(cfg.gsaom_carbon_guard_eps_kw):
-                    break
-                if i >= len(ch0):
-                    continue
-                st_p = float(env.ev.ch_max[i]) if i < len(env.ev.ch_max) else 0.0
-                must_i = float(must[i]) if i < len(must) else 0.0
-                nonurgent = max(float(ch0[i]) - must_i, 0.0)
-                if nonurgent <= 1e-9 or st_p <= 1e-9:
-                    continue
-                red = min(nonurgent, need_kw)
-                ch_new = max(float(ch0[i]) - red, must_i, 0.0)
-                ev_actions[i] = float(np.clip(ch_new / max(st_p, 1e-6), 0.0, 1.0))
-                diag["CarbonGuardEVFlexTrimKW"] += float(red)
-                need_kw -= float(red)
+        for i in order:
+            if need_kw <= float(cfg.gsaom_carbon_guard_eps_kw):
+                break
+            if i >= len(ch0):
+                continue
+            st_p = float(env.ev.ch_max[i]) if i < len(env.ev.ch_max) else 0.0
+            must_i = float(must[i]) if i < len(must) else 0.0
+            nonurgent = max(float(ch0[i]) - must_i, 0.0)
+            if nonurgent <= 1e-9 or st_p <= 1e-9:
+                continue
+            red = min(nonurgent, need_kw)
+            ch_new = max(float(ch0[i]) - red, must_i, 0.0)
+            ev_actions[i] = float(np.clip(ch_new / max(st_p, 1e-6), 0.0, 1.0))
+            diag["CarbonGuardEVFlexTrimKW"] += float(red)
+            need_kw -= float(red)
     except Exception:
         _record_guard_failure(env, "carbon_ev_trim")
         raise
 
     # 2) Trim nonessential BES charge above terminal-recovery requirement.
-    if need_kw > float(cfg.gsaom_carbon_guard_eps_kw) and bool(cfg.gsaom_carbon_trim_bes):
+    if need_kw > float(cfg.gsaom_carbon_guard_eps_kw):
         nonurgent_bes = max(float(bc) - max(float(bes_required_now), 0.0), 0.0)
         if nonurgent_bes > 1e-9:
             red = min(nonurgent_bes, need_kw)

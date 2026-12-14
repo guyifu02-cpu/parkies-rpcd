@@ -7,11 +7,13 @@ _make_env()，现合并到本文件，两个测试文件共用。
 from __future__ import annotations
 
 
-def make_env(lyapunov: bool, overrides: dict, allow_constant_overrides: bool = False):
+def make_env(lyapunov: bool, overrides: dict, allow_constant_overrides: bool = True):
     """构造真实环境（不 mock 物理）。
 
-    测试若为隔离物理而需要关闭某个模型常量门控（如 HVAC 守卫），
-    显式传 ``allow_constant_overrides=True``；生产路径默认拒绝。
+    测试夹具为隔离物理/边界，经常需要覆盖模型常量（如建筑数、HVAC 守卫、
+    步长等），因此测试脚手架默认 ``allow_constant_overrides=True``；
+    生产路径 ``make_env``/``make_cfg`` 仍默认拒绝常量覆盖（
+    ``test_constraint_spec::test_model_constants_are_frozen`` 直接钉住）。
     """
     from parkies.framework.setup import make_env as _make
 

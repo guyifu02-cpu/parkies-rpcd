@@ -97,10 +97,8 @@ def _teacher_actions(env, t: int, price: float = None, mu: float = None, signal=
     states = states if states is not None else env.ev_ctrl.all_states(env, t)
     if signal is None and hasattr(env, "carbon_load"):
         try:
-            hvac_base_for_r = (hvac._hvac_neutral_baseline_sum(env, t)
-                               if bool(cfg.hvac_base_in_renewable_signal) else 0.0)
-            ev_must_for_r = (env.ev_ctrl.must_charge_power_total(env, t, states=states)
-                             if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0)
+            hvac_base_for_r = hvac._hvac_neutral_baseline_sum(env, t)
+            ev_must_for_r = env.ev_ctrl.must_charge_power_total(env, t, states=states)
             signal = env.carbon_load.signal(env, t, price=price, mu=mu, base_load=bs,
                                             hvac_load=hvac_base_for_r, renewable=pv + wt,
                                             ev_must_charge=ev_must_for_r)
@@ -253,9 +251,9 @@ def lyap_action(env, cfg, t):
     bs = float(d["base"][:, tt].sum())
     pv, wt = float(d["pv"][tt]), float(env.wt_power[tt])
     mu = float(env._grid_mu(tt, pv, wt, bs + 1.0))
-    hvac_base = hvac._hvac_neutral_baseline_sum(env, t) if cfg.hvac_base_in_renewable_signal else 0.0
-    states = env.ev_ctrl.all_states(env, t) if cfg.ev_must_charge_in_renewable_signal else None
-    ev_must = ev._ev_must_charge_power(env, t, states) if states is not None else 0.0
+    hvac_base = hvac._hvac_neutral_baseline_sum(env, t)
+    states = env.ev_ctrl.all_states(env, t)
+    ev_must = ev._ev_must_charge_power(env, t, states)
     csig = env.carbon_load.signal(
         env, t, price=price, mu=mu, base_load=bs, hvac_load=hvac_base, renewable=pv + wt, ev_must_charge=ev_must
     )

@@ -47,8 +47,10 @@ def test_domain_fields_have_one_owner_and_legacy_writes_share_storage():
 
 
 def test_override_protocol_independent_of_spelling():
-    a = make_cfg(7, overrides={"building": {"n_buildings": 12}, "ev": {"ev_enabled": False}})
-    b = make_cfg(7, overrides={"n_buildings": 12, "ev_enabled": False})
+    a = make_cfg(7, overrides={"building": {"n_buildings": 12}, "ev": {"ev_enabled": False}},
+                 allow_constant_overrides=True)
+    b = make_cfg(7, overrides={"n_buildings": 12, "ev_enabled": False},
+                 allow_constant_overrides=True)
     assert a.action_dim == b.action_dim == 4
     np.testing.assert_array_equal(a.hvac.hvac_b, b.hvac_b)
     assert len(a.hvac.hvac_b) == 12

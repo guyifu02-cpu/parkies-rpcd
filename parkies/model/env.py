@@ -116,8 +116,11 @@ class ParkIESEnv:
         return np.clip(mu, lo, hi)
 
     def _grid_mu(self, t: int, pv: float, wt: float, total_load: float) -> float:
-        if bool(self.cfg.use_external_carbon_factor) and hasattr(self, "mu_grid_profile"):
-            return float(self.mu_grid_profile[min(int(t), len(self.mu_grid_profile) - 1)])
+        # 外部动态碳强度曲线始终启用（原 use_external_carbon_factor 恒真，已删）；
+        # 仅在极端缺省（无曲线）时退回静态 mu 模型。
+        profile = getattr(self, "mu_grid_profile", None)
+        if profile is not None:
+            return float(profile[min(int(t), len(profile) - 1)])
         return float(self.carbon.mu_grid(pv, wt, total_load))
 
     # HVAC / EV / BES / 协调的资源逻辑在 parkies/model/resources/*.py 与
@@ -252,9 +255,9 @@ class ParkIESEnv:
             _sig_state = self.carbon_load.signal(
                 self, t, price=float(d["price"][t]), mu=float(_mu_state),
                 base_load=float(d["base"][:, t].sum()),
-                hvac_load=(_hvac_res._hvac_neutral_baseline_sum(self, t) if bool(cfg.hvac_base_in_renewable_signal) else 0.0),
+                hvac_load=_hvac_res._hvac_neutral_baseline_sum(self, t),
                 renewable=float(d["pv"][t] + self.wt_power[t]),
-                ev_must_charge=(_ev_res._ev_must_charge_power(self, t, ev_states) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0))
+                ev_must_charge=_ev_res._ev_must_charge_power(self, t, ev_states))
             arr += self.carbon_load.state_features(_sig_state)
         except Exception:
             arr += [0.0] * 6
@@ -313,11 +316,10 @@ class ParkIESEnv:
         It is normally applied only to the proposed Lyapunov-enabled method so
         that raw DRL baselines remain strict baselines.
         """
+        # GSAOM 常开（原 gsaom_enabled 恒真）且只作用于所提 Lyapunov 方法
+        # （原 gsaom_apply_to_lyapunov_only 恒真），保证 raw DRL 基线保持严格基线。
         cfg = self.cfg
-        active = bool(cfg.gsaom_enabled and cfg.ly_safety_layer)
-        if bool(cfg.gsaom_apply_to_lyapunov_only):
-            active = active and bool(cfg.lyapunov_enabled)
-        return bool(active)
+        return bool(cfg.ly_safety_layer and cfg.lyapunov_enabled)
 
     def step(self, action):
         """执行一个调度步。

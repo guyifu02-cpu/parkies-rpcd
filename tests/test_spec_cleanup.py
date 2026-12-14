@@ -31,13 +31,41 @@ from helpers import make_env as _make_env  # noqa: E402
 # ---------------------------------------------------------------------------
 #: 被删掉的覆盖项 -> 其取值（必须等于实验默认，即"删了不改变任何配置"）
 REMOVED_NOOP_OVERRIDES = {
-    "carbon_load_core": True,
-    "carbon_tax_enabled": False,
     "ev_enabled": True,
     "hvac_esoc_in_state": True,
     "marginal_ges_coord_enabled": True,
-    "use_external_carbon_factor": True,
 }
+
+#: 恒默认开关/死参数本身已删除（死分支清理），不再存在于配置面（29 个字段）。
+REMOVED_DEFAULT_ONLY_FIELDS = (
+    # 12 个恒真 GSAOM / 队列 / 信号开关
+    "rpcd_net_renewable_enabled", "bes_queue_capacity_norm", "bes_queue_norm",
+    "gsaom_enabled", "gsaom_apply_to_lyapunov_only",
+    "gsaom_bes_guard_allow_terminal_discharge", "gsaom_bes_guard_enabled",
+    "gsaom_carbon_guard_enabled", "gsaom_carbon_trim_bes", "gsaom_carbon_trim_ev_first",
+    "gsaom_ev_guard_enabled", "gsaom_hvac_guard_use_interior",
+    # 15 个恒真/恒假资源与碳开关 + 连带死参数
+    "grid_import_envelope_enabled", "bes_peak_support_enabled", "bes_carbon_aware_dispatch",
+    "hvac_base_in_renewable_signal", "ev_carbon_quota_rate", "ev_recover_include_hvac_headroom",
+    "ev_must_charge_in_renewable_signal", "ev_service_flex_split", "ev_must_charge_priority",
+    "nonurgent_charge_budget_enabled", "use_external_carbon_factor", "carbon_tax_rate",
+    "carbon_load_core", "carbon_tax_enabled", "carbon_synergy_w",
+    # 恒假场景修饰 + 已无读取点的碳队列参数
+    "exp_carbon_noise", "carbon_queue_eps",
+)
+
+#: 删除的 24 个恒默认 bool 开关（全部包含在上面的字段清单里）
+REMOVED_ALWAYS_DEFAULT_SWITCHES = (
+    "bes_carbon_aware_dispatch", "bes_peak_support_enabled", "bes_queue_capacity_norm",
+    "carbon_load_core", "carbon_tax_enabled", "ev_must_charge_in_renewable_signal",
+    "ev_must_charge_priority", "ev_recover_include_hvac_headroom", "ev_service_flex_split",
+    "exp_carbon_noise", "grid_import_envelope_enabled", "gsaom_apply_to_lyapunov_only",
+    "gsaom_bes_guard_allow_terminal_discharge", "gsaom_bes_guard_enabled",
+    "gsaom_carbon_guard_enabled", "gsaom_carbon_trim_bes", "gsaom_carbon_trim_ev_first",
+    "gsaom_enabled", "gsaom_ev_guard_enabled", "gsaom_hvac_guard_use_interior",
+    "hvac_base_in_renewable_signal", "nonurgent_charge_budget_enabled",
+    "rpcd_net_renewable_enabled", "use_external_carbon_factor",
+)
 
 
 def _effective_defaults() -> dict:
@@ -53,6 +81,8 @@ def test_removed_noop_overrides_are_really_redundant():
     ref = _effective_defaults()
     for key, value in REMOVED_NOOP_OVERRIDES.items():
         assert ref[key] == value, f"{key} 的默认值不是 {value}，不能当 no-op 删"
+    for key in REMOVED_DEFAULT_ONLY_FIELDS:
+        assert key not in ref, f"{key} 是恒默认开关，应已从配置面删除"
 
 
 def test_scenes_no_longer_carry_noop_overrides():
@@ -234,6 +264,68 @@ def test_check_dead_code_reports_dead_decorated_method():
     node = ast.parse(src).body[0].body[0]
     assert node.name == "dead_static"
     assert mod._is_registered(node) is False
+
+
+# ---------------------------------------------------------------------------
+# 5. 恒默认开关与死分支清理 + 旋钮面收敛
+# ---------------------------------------------------------------------------
+def test_removed_switches_have_no_production_reads():
+    """29 个恒默认开关/死参数不得再被生产/规格/工具以属性或字符串键读取。"""
+    targets = set(REMOVED_DEFAULT_ONLY_FIELDS)
+    offenders = []
+    for folder in ("parkies", "specs", "tools"):
+        for p in (ROOT / folder).rglob("*.py"):
+            tree = ast.parse(p.read_text(encoding="utf-8-sig"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr in targets:
+                    offenders.append(f"{p.relative_to(ROOT).as_posix()}:{node.lineno}:{node.attr}")
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                      and node.func.id == "getattr"
+                      and any(isinstance(a, ast.Constant) and a.value in targets
+                              for a in node.args)):
+                    offenders.append(f"{p.relative_to(ROOT).as_posix()}:{node.lineno}:getattr")
+    assert not offenders, f"仍有代码读取已删开关/参数: {offenders[:8]}"
+
+
+def test_knob_surface_is_experiment_driven_and_bounded():
+    """可调旋钮只由实验 base/case、协议层、场景族与步长协议决定，且总量受控。
+
+    钉住三件事：
+    1. 旋钮总量降到 60–80（由 130+ 收敛而来）；
+    2. 任何实验 base/case 覆盖都不会撞上模型常量（否则 make_cfg 会拒绝）；
+    3. 实验/协议层以非默认值覆盖过的字段一定在旋钮集合里，且无 no-op 常量覆盖。
+    """
+    from experiments import EXPERIMENTS
+    from parkies.framework.setup import _BASELINE, _PAPER
+    from parkies.model.config import DEFAULTS
+    from tools.gen_constants_table import compute_constants
+
+    constants, knobs = compute_constants()
+    assert 60 <= len(knobs) <= 80, f"可调旋钮 {len(knobs)} 不在 60–80 目标区间"
+    assert len(constants) + len(knobs) == len(DEFAULTS)
+    assert {"dt", "horizon", "exp_ev_flexible", "exp_v2g_enabled"} <= knobs
+    assert {"bes_switch_w", "ev_v2g_lookahead_window"} <= constants
+
+    # 实验 base/case 不得覆盖模型常量（no-op 常量覆盖也已清掉）
+    for exp in EXPERIMENTS.values():
+        assert not (set(exp.base(None) or {}) & constants), f"{exp.id} base 覆盖了常量"
+        for case in exp.resolve_cases():
+            assert not (set(case.overrides or {}) & constants), f"{exp.id}/{case.label} 覆盖了常量"
+
+    # 非默认覆盖过的字段必须在旋钮集合；no-op 覆盖不算旋钮
+    samples = {}
+    for exp in EXPERIMENTS.values():
+        for k, v in (exp.base(None) or {}).items():
+            samples.setdefault(k, set()).add(repr(v))
+        for case in exp.resolve_cases():
+            for k, v in (case.overrides or {}).items():
+                samples.setdefault(k, set()).add(repr(v))
+    for layer in (_PAPER, _BASELINE):
+        for k, v in layer.items():
+            samples.setdefault(k, set()).add(repr(v))
+    for k, vals in samples.items():
+        if k in DEFAULTS and any(v != repr(DEFAULTS[k]) for v in vals):
+            assert k in knobs, f"{k} 以非默认值被实验覆盖，却不是旋钮"
 
 
 if __name__ == "__main__":

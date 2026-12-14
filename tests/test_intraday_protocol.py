@@ -19,7 +19,8 @@ from parkies.model.resources.hvac import free_temperature
 
 
 def _env(minutes, **overrides):
-    return make_env(2024, overrides={**time_overrides(minutes), **overrides})[1]
+    return make_env(2024, overrides={**time_overrides(minutes), **overrides},
+                    allow_constant_overrides=True)[1]
 
 
 def _a3(minutes, group):

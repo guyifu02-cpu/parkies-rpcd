@@ -22,8 +22,8 @@ def a6b_specs():
     """图 4-19 的四档配额与三档队列权重。"""
     return [
         Case(f"A6b1_QR{q:.2f}_QS{scale:.2f}",
-             dict(carbon_daily_quota=12000. * q, ec_price_carbon_weight=1.,
-                  queue_drift_carbon_scale=scale, carbon_queue_decay=1.))
+             dict(carbon_daily_quota=12000. * q,
+                  queue_drift_carbon_scale=scale))
         for q in (1., 1.03, 1.06, 1.10) for scale in (.5, 1., 1.5)
     ]
 

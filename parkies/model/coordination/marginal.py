@@ -376,48 +376,43 @@ def physical_adapter(
     ev_actions = [float(x) for x in ev_actions]
     ev_states = env.ev_ctrl.all_states(env, t) if ev_states is None else ev_states
 
-    # 1) Service-first EV must charge.
-    must_p = (
-        _ev_res._ev_must_charge_power_by_type(env, t, ev_states)
-        if bool(cfg.ev_service_flex_split)
-        else np.zeros(len(ev_actions))
-    )
-    if bool(cfg.ev_must_charge_priority):
-        ev_actions = _ev_res._protect_must_charge(ev_actions, ev_states, must_p)
+    # 1) Service-first EV must charge（服务优先/必需充电保护/网格包络裁剪/
+    # 非紧急充电预算/BES 顶峰支援均为默认常开路径，原 5 个开关恒为默认值已删）。
+    must_p = _ev_res._ev_must_charge_power_by_type(env, t, ev_states)
+    ev_actions = _ev_res._protect_must_charge(ev_actions, ev_states, must_p)
 
-    if bool(cfg.grid_import_envelope_enabled):
-        cap = env._grid_import_cap(t)
-        ch, dis = _estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
-        pred_grid = max(float(bs + hp_sum + bc + ch.sum() - pv - wt - bd - dis.sum()), 0.0)
-        excess = max(0.0, pred_grid - cap - float(cfg.grid_envelope_reserve))
-        if excess > 1e-6 and bool(cfg.nonurgent_charge_budget_enabled):
-            # Trim non-urgent EV flexible charging first, largest flexible loads first.
-            order = sorted(range(len(ev_actions)), key=lambda i: max(ch[i] - must_p[i], 0.0), reverse=True)
-            for i in order:
-                if excess <= 1e-6:
-                    break
-                flex = max(ch[i] - must_p[i], 0.0)
-                if flex <= 1e-9:
-                    continue
-                red = min(flex, excess)
-                ch[i] -= red
-                excess -= red
-                ev_actions[i] = max(0.0, ch[i] / max(ev_states[i].p_ch, 1e-6))
-            # Then trim non-urgent BES charge, but preserve terminal recovery charge.
-            if excess > 1e-6 and bc > max(bes_required_now, 0.0):
-                red = min(bc - max(bes_required_now, 0.0), excess)
-                bc -= red
-                excess -= red
-            # Use BES as peak support if it can still recover.
-            if excess > 1e-6 and cfg.exp_bes_flexible and cfg.bes_peak_support_enabled:
-                floor = (float(bes_floor) if bes_floor is not None
-                         else _feasible.bes_recoverable_floor(env, t))
-                margin = float(cfg.bes_peak_support_margin)
-                avail = max(0.0, (env.soc - floor - margin) * cfg.eta_dis / max(cfg.dt, 1e-6))
-                add_bd = min(excess, cfg.bes_p_max - bd, avail)
-                if add_bd > 1e-6:
-                    bc = 0.0
-                    bd += add_bd
-                    excess -= add_bd
+    cap = env._grid_import_cap(t)
+    ch, dis = _estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
+    pred_grid = max(float(bs + hp_sum + bc + ch.sum() - pv - wt - bd - dis.sum()), 0.0)
+    excess = max(0.0, pred_grid - cap - float(cfg.grid_envelope_reserve))
+    if excess > 1e-6:
+        # Trim non-urgent EV flexible charging first, largest flexible loads first.
+        order = sorted(range(len(ev_actions)), key=lambda i: max(ch[i] - must_p[i], 0.0), reverse=True)
+        for i in order:
+            if excess <= 1e-6:
+                break
+            flex = max(ch[i] - must_p[i], 0.0)
+            if flex <= 1e-9:
+                continue
+            red = min(flex, excess)
+            ch[i] -= red
+            excess -= red
+            ev_actions[i] = max(0.0, ch[i] / max(ev_states[i].p_ch, 1e-6))
+        # Then trim non-urgent BES charge, but preserve terminal recovery charge.
+        if excess > 1e-6 and bc > max(bes_required_now, 0.0):
+            red = min(bc - max(bes_required_now, 0.0), excess)
+            bc -= red
+            excess -= red
+        # Use BES as peak support if it can still recover.
+        if excess > 1e-6 and cfg.exp_bes_flexible:
+            floor = (float(bes_floor) if bes_floor is not None
+                     else _feasible.bes_recoverable_floor(env, t))
+            margin = float(cfg.bes_peak_support_margin)
+            avail = max(0.0, (env.soc - floor - margin) * cfg.eta_dis / max(cfg.dt, 1e-6))
+            add_bd = min(excess, cfg.bes_p_max - bd, avail)
+            if add_bd > 1e-6:
+                bc = 0.0
+                bd += add_bd
+                excess -= add_bd
     # ---- 返回结果 ----
     return float(max(bc, 0.0)), float(max(bd, 0.0)), ev_actions

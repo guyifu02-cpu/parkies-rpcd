@@ -18,7 +18,8 @@ def test_all_registered_cases_allow_both_config_profiles():
 
 
 def test_method_profile_is_consistent_with_overrides():
-    cfg = make_cfg(2024, overrides={"lyapunov": {"lyapunov_enabled": False}})
+    cfg = make_cfg(2024, overrides={"lyapunov": {"lyapunov_enabled": False}},
+                   allow_constant_overrides=True)
     assert not cfg.aggregate_resource_action
     with pytest.raises(ValueError, match="lyapunov_enabled"):
         make_cfg(2024, False, overrides={"lyapunov_enabled": True})

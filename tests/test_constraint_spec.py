@@ -227,8 +227,10 @@ def test_model_constants_are_frozen():
     from parkies.framework.setup import make_cfg
     from parkies.model.config.constants import CONSTANT_FIELDS
 
-    # 找一个真实常量做探针
-    probe = sorted(CONSTANT_FIELDS)[0]
+    # 找一个真实模型常量做探针（跳过派生字段 action_dim/state_dim：
+    # 它们走"未知或派生"错误而不是"模型常量"错误）。
+    derived = {"action_dim", "state_dim"}
+    probe = sorted(k for k in CONSTANT_FIELDS if k not in derived)[0]
     with pytest.raises(ValueError, match="模型常量"):
         make_cfg(2024, True, True, {probe: getattr(_cfg(), probe)})
 

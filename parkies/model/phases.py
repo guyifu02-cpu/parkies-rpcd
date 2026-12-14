@@ -23,9 +23,9 @@
         res.Tmax0, res.Tmin0, res.cv
     阶段 6  储能 SOC 更新（写入 2 个）
         res.be, res.bes_terminal_dev
-    阶段 7  碳成本（写入 7 个）
-        carbon.carbon_obj, carbon.carbon_quota_t, carbon.carbon_synergy, carbon.cc,
-        carbon.cc_tax, carbon.cum_quota_after, carbon.r_ev_carbon
+    阶段 7  碳成本（写入 6 个）
+        carbon.carbon_obj, carbon.carbon_quota_t, carbon.cc, carbon.cc_tax,
+        carbon.cum_quota_after, carbon.r_ev_carbon
     阶段 8  Lyapunov 虚拟队列更新（实现见 queues.py）（写入 7 个）
         carbon.carbon_queue_quota_t, queues.bes_eps_eff, queues.bes_pressure,
         queues.ev_deadline_norm_mean, queues.hvac_queue_arrival,
@@ -109,8 +109,7 @@ def _phase_1(
     res.wt = ctx.env.wt_power[ctx.t]
     carbon.mu = ctx.env._grid_mu(ctx.t, res.pv, res.wt, res.bs + 1)
     res.ev_states_pre = ctx.env.ev_ctrl.all_states(ctx.env, ctx.t)
-    required = (_ev._ev_must_charge_power(ctx.env, ctx.t, res.ev_states_pre)
-                if ctx.cfg.ev_must_charge_in_renewable_signal else 0.0)
+    required = _ev._ev_must_charge_power(ctx.env, ctx.t, res.ev_states_pre)
     carbon.carbon_sig = _load_signal(ctx, res, carbon, required)
 
     # 主动储能层（按 RPCD 信号围绕目标偏置 HVAC）已删除：HVAC 功率只由
@@ -144,12 +143,12 @@ def _phase_2(ctx: StepContext, intent: ActionState, res: ResourceState, carbon: 
         intent.br = ctx.action[ctx.n_clusters]
         limits = intent.pre_bes_envlp
         res.bc, res.bd = _bes.decode_ratio(cfg, intent.br, limits.bes_ch_max, limits.bes_dis_max)
-    if cfg.bes_carbon_aware_dispatch:
-        try:
-            res.bc, res.bd = _bes.carbon_adjustment(
-                cfg, res.bc, res.bd, carbon.mu, ctx.env.bes_mu_bank, carbon.carbon_sig)
-        except (AttributeError, TypeError, ValueError, ArithmeticError):
-            note_failure(ctx.env, "model.phases.run_step")
+    # 碳感知 BES 调整始终启用（原 bes_carbon_aware_dispatch 恒真，开关已删）。
+    try:
+        res.bc, res.bd = _bes.carbon_adjustment(
+            cfg, res.bc, res.bd, carbon.mu, ctx.env.bes_mu_bank, carbon.carbon_sig)
+    except (AttributeError, TypeError, ValueError, ArithmeticError):
+        note_failure(ctx.env, "model.phases.run_step")
     res.bc, res.bd, _, _, res.bes_required_now = (
         _bes.guard_recovery(cfg, ctx.env.soc, ctx.cfg.horizon - ctx.t - 1, ctx.cfg.dt,
                             intent.safe_mode, intent.br, res.bc, res.bd))
@@ -215,32 +214,20 @@ def _phase_7(ctx: StepContext, res: ResourceState, carbon: CarbonState) -> None:
     # Use incremental carbon trading cost.  The previous version used the
     # cumulative carbon bill at every time step and then summed it in metrics,
     # which over-weighted late-day carbon cost and distorted the RL target.
-    # Carbon settlement layer: the main path uses incremental ladder trading
-    # cost exactly once.  Carbon tax/synergy/green-credit are disabled unless
-    # explicitly requested as extension experiments.
-    if ctx.cfg.carbon_load_core:
-        carbon.carbon_quota_t = ctx.env.carbon_load.quota_step(
-            ctx.env, ctx.t, base_load=float(res.bs), hvac_load=float(res.hp.sum()),
-            grid_buy=float(res.gb), emission=float(carbon.em))
-    else:
-        carbon.carbon_quota_t = ctx.cfg.carbon_queue_eps * ctx.cfg.carbon_em_norm
+    # Carbon settlement layer：增量阶梯交易成本每步结算一次。
+    # 原 carbon_load_core 恒真、碳税恒关（carbon_tax_enabled 恒假），两条扩展
+    # 分支（非核心碳目标、碳税、协同项）均为死路，已删除；输出列 carbon_tax /
+    # r_ev_carbon 仍保留并恒为 0（metrics/trajectory_export.py 消费它们）。
+    carbon.carbon_quota_t = ctx.env.carbon_load.quota_step(
+        ctx.env, ctx.t, base_load=float(res.bs), hvac_load=float(res.hp.sum()),
+        grid_buy=float(res.gb), emission=float(carbon.em))
     _cum_quota_before = float(ctx.env.cum_carbon_quota)
     carbon.cum_quota_after = _cum_quota_before + float(carbon.carbon_quota_t)
     carbon.cc = ctx.env.carbon_load.incremental_trade_cost(
         ctx.env.carbon, carbon.cum_emission_before, ctx.env.cum_emission, ctx.cfg.n_buildings,
-        _cum_quota_before if ctx.cfg.carbon_load_core else None,
-        carbon.cum_quota_after if ctx.cfg.carbon_load_core else None)
-    carbon.cc_tax = ctx.env.carbon_load.carbon_tax_cost(ctx.env.carbon, carbon.em)
-    carbon.carbon_synergy = 0.0
-    if (not ctx.cfg.carbon_load_core):
-        carbon.cc_tax = ctx.env.carbon.tax_rate * carbon.em / 1.0
-        carbon.carbon_synergy = ctx.cfg.carbon_synergy_w * carbon.cc_tax * carbon.cc / max(abs(carbon.cc) + abs(carbon.cc_tax), 0.01)
+        _cum_quota_before, carbon.cum_quota_after)
+    carbon.cc_tax = ctx.env.carbon_load.carbon_tax_cost(ctx.env.carbon, carbon.em)  # 恒 0
     carbon.carbon_obj = ctx.env.carbon_load.objective_carbon_cost(carbon.cc, carbon.cc_tax)
-
-    # V2G 碳信用（绿色银行）扩展已删除：主路径 carbon_load_core 恒真，
-    # r_ev_carbon 算完立即被清零，绿色银行累加/支取恒不生效
-    # （见 docs/优化分析_第六轮.md 第 5.1 节）。r_ev_carbon 仍是指标列
-    # （metrics/trajectory_export.py 的 v2g_credit），故保留字段并恒取 0。
     carbon.r_ev_carbon = 0.0
 
 def _phase_8(

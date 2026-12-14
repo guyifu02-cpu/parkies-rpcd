@@ -39,7 +39,6 @@ def e1_medium_conflict_overrides(
         external_mu_base=0.56,
         external_mu_min=0.36,
         external_mu_max=0.84,
-        ec_price_carbon_weight=1.0,
         carbon_daily_quota=float(carbon_quota),
         carbon_quota_min_step=120.0,
 
@@ -72,7 +71,6 @@ def normal_base_overrides(scenario_seed: int = 2024) -> Dict:
         external_mu_base=0.52,
         external_mu_min=0.35,
         external_mu_max=0.75,
-        ec_price_carbon_weight=1.0,
         carbon_daily_quota=12000.0,
         carbon_quota_min_step=0.0,
         bes_capacity=1000.0,
@@ -84,7 +82,6 @@ def normal_base_overrides(scenario_seed: int = 2024) -> Dict:
         ev_deadline_queue_eps=0.0015,
         ev_deadline_queue_gain=125.0,
         ev_deadline_queue_decay=0.68,
-        safe_mode="lite",
     )
 
 

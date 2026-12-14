@@ -125,7 +125,7 @@ def _objective_groups(
     改为四组显式求和，便于逐组诊断与论文对照。
 
     * econ     ：购电成本、弃电、EV 退化成本、动作平滑、电网峰值/爬坡软惩罚
-    * carbon   ：碳账本目标（碳价/交易口径由 carbon_load_core 决定）
+    * carbon   ：碳账本目标（增量阶梯交易成本；碳税/协同扩展已删，恒 0）
     * drift    ：Lyapunov 队列耦合漂移、HVAC 队列漂移、BES 瞬时 SOC 偏差、协调裁剪
     * terminal ：EV 离站缺口终端惩罚 + 末时段日末 BES 终端偏差
     """
@@ -137,11 +137,7 @@ def _objective_groups(
         + costs.grid_peak_soft
         + costs.grid_ramp_soft
     )
-    carbon_group = (
-        carbon.carbon_obj
-        if ctx.cfg.carbon_load_core
-        else (carbon.cc_tax - carbon.r_ev_carbon + carbon.carbon_synergy)
-    )
+    carbon_group = carbon.carbon_obj
     drift = (
         (queues.d_coupled if ctx.cfg.lyapunov_enabled else 0.0) / queues.drift_scale
         + costs.hvac_soc_drift_cost

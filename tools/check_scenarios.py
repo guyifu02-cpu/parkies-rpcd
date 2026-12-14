@@ -46,7 +46,8 @@ def check_case(case, base, seed, *, capture=False):
     steps = []
     cfg, env = make_env(
         seed, lyapunov_enabled=case.flags.get("lyapunov", True),
-        ly_safety_layer=case.flags.get("safety", True), overrides=_merge(base, case.overrides))
+        ly_safety_layer=case.flags.get("safety", True), overrides=_merge(base, case.overrides),
+        allow_constant_overrides=True)
     rng = np.random.default_rng(seed)
     if cfg.horizon * cfg.dt != 24:
         raise ValueError("expected a full 24 hour day")

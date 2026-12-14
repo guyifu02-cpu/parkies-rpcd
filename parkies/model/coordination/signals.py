@@ -56,9 +56,9 @@ def _threshold_signature(env, stop: int):
     else:
         parts.extend((None, None, None))
     parts.append(_content_sig(getattr(env, "wt_power", None)))
-    parts.append(bool(cfg.use_external_carbon_factor))
-    if bool(cfg.use_external_carbon_factor) and hasattr(env, "mu_grid_profile"):
-        parts.append(_content_sig(env.mu_grid_profile))
+    profile = getattr(env, "mu_grid_profile", None)
+    if profile is not None:
+        parts.append(_content_sig(profile))
     else:
         carbon = getattr(env, "carbon", None)
         parts.append((getattr(carbon, "mu_base", None), getattr(carbon, "mu_pv", None),
@@ -247,12 +247,10 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
     # requirement and EV must-charge pressure, not merely that PV/WT is high.
     # This avoids creating artificial grid peaks by charging EV/BES at hours
     # with high PV but even higher load.
-    _ev_must = max(float(ev_must_charge), 0.0) if cfg.omit_signal != "D" and cfg.ev_must_charge_in_renewable_signal else 0.0
-    _hvac_for_r = max(float(hvac_load), 0.0) if bool(cfg.hvac_base_in_renewable_signal) else 0.0
-    if bool(cfg.rpcd_net_renewable_enabled):
-        flex_load = max(float(base_load) + _hvac_for_r + _ev_must, 1e-6)
-    else:
-        flex_load = max(float(base_load) + float(hvac_load), 1e-6)
+    # 净可再生口径固定：基荷 + 中性 HVAC + EV 必需充电（3 个恒真开关已删）。
+    _ev_must = max(float(ev_must_charge), 0.0) if cfg.omit_signal != "D" else 0.0
+    _hvac_for_r = max(float(hvac_load), 0.0)
+    flex_load = max(float(base_load) + _hvac_for_r + _ev_must, 1e-6)
     renewable_available = max(float(renewable), 0.0)
     renewable_net_margin = renewable_available - flex_load
     renewable_surplus = max(renewable_net_margin, 0.0)

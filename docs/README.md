@@ -10,12 +10,12 @@
 
 | 项目 | 命令 | 当前值 |
 |---|---|---|
-| 单测 | `python -m pytest tests -q` | 当前 **316 passed** |
+| 单测 | `python -m pytest tests -q` | 当前 **318 passed** |
 | 必跑门禁 | `python tools/run_gates.py` | 9 条全绿 |
 | 回归探针 | `python tools/regression.py verify` | 合计差异 0 处 |
 | 死代码 | `python tools/check_dead_code.py` | 完全未被引用 0 条 |
 
-> **当前 316 passed** 是全仓唯一的"当前单测数量"口径：现状权威文档里引用单测数量时
+> **当前 318 passed** 是全仓唯一的"当前单测数量"口径：现状权威文档里引用单测数量时
 > 一律写成"当前 **N passed**"；历史轮次报告里的数字保持原样（那是当时的快照）。
 > 计数一变就同步改本表和现状权威文档——`tests/test_tooling_hygiene.py` 会检查这两件事。
 

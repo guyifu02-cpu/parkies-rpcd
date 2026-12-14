@@ -74,7 +74,7 @@ def test_price_is_independent_of_carbon_and_load():
 
 
 def test_configuration_is_checked_before_expansion():
-    cfg = make_cfg(1, overrides={"n_buildings": 12})
+    cfg = make_cfg(1, overrides={"n_buildings": 12}, allow_constant_overrides=True)
     np.testing.assert_array_equal(cfg.hvac_p_max, [85, 95, 75] * 4)
     with pytest.raises(ValueError, match="hvac_p_max"):
         CampusConfig(hvac_p_max=())
@@ -222,7 +222,8 @@ def test_numeric_aliases_skip_invalid_values():
 
 @pytest.mark.parametrize("ly", [False, True])
 def test_full_day_energy_and_state_contract(ly):
-    cfg, env = make_env(2024, ly, ly, overrides={"n_buildings": 12})
+    cfg, env = make_env(2024, ly, ly, overrides={"n_buildings": 12},
+                        allow_constant_overrides=True)
     rng = np.random.default_rng(2024)
     for t in range(24):
         state, reward, done, info = env.step(rng.uniform(-1., 1., cfg.action_dim))

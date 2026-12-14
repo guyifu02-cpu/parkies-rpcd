@@ -15,7 +15,7 @@ from parkies.model.config.constants import CONSTANT_FIELDS
 
 # 只列与物理模型默认值不同的论文协议。先合并实验覆盖，再锁定对照方法。
 _PAPER = dict(
-    ev_enabled=True, carbon_synergy_w=0., ev_carbon_quota_rate=0.,
+    ev_enabled=True,
     ev_deadline_queue_eps=.0015,
     ev_deadline_queue_gain=125., ev_deadline_queue_decay=.68,
     queue_drift_ev_scale=.75, queue_drift_carbon_scale=.7, queue_drift_bes_scale=.45,
@@ -159,12 +159,6 @@ def _apply_env_experiment_modifiers(env: ParkIESEnv) -> ParkIESEnv:
     if bool(cfg.exp_carbon_up) and hasattr(env, "mu_grid_profile"):
         lv = float(cfg.exp_stress_level)
         env.mu_grid_profile = np.asarray(env.mu_grid_profile) * (1.0 + lv)
-    if bool(cfg.exp_carbon_noise) and hasattr(env, "mu_grid_profile"):
-        lv = float(cfg.exp_stress_level)
-        rng = np.random.default_rng(int(cfg.seed) + 919)
-        env.mu_grid_profile = np.asarray(env.mu_grid_profile) * (1.0 + rng.normal(0.0, lv, size=len(env.mu_grid_profile)))
-        env.mu_grid_profile = np.clip(env.mu_grid_profile, 0.05, 1.5)
-
     # Robustness/generalization modifiers for RPCD input streams.
     if isinstance(data, dict):
         if "price" in data and cfg.exp_price_scale != 1.0:

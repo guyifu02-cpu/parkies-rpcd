@@ -99,7 +99,7 @@ def constraint_pressure_specs() -> List[Tuple[str, str, float, Dict]]:
 
     for quota in (9000.0, 8800.0, 8600.0, 8400.0, 8200.0, 8000.0):
         specs.append(("carbon_quota", f"CarbonQuota_{int(quota)}", quota, dict(
-            carbon_daily_quota=quota, carbon_queue_eps=1.0, config=f"CarbonQuota_{int(quota)}"
+            carbon_daily_quota=quota, config=f"CarbonQuota_{int(quota)}"
         )))
 
     # EV deadline boundary: mild levels only raise target SOC; higher levels also

@@ -25,7 +25,6 @@ class BuildingConfig:
     grid_scale: float = 300.0
     thermal_chi: float = -1.0
     grid_peak_soft_ref: float = 1800.0
-    grid_import_envelope_enabled: bool = True
     grid_envelope_reserve: float = 0.0
     internal_gain_scale: float = 1.0
     internal_gain_b: tuple = (0.012, 0.015, 0.010)
@@ -51,7 +50,6 @@ class HVACConfig:
     hvac_min_ratio_work: float = 0.10
     hvac_min_work_extra: float = 0.07
     hvac_free_cooling_margin: float = 0.5
-    hvac_base_in_renewable_signal: bool = True
     hvac_esoc_interior_guard: bool = True
     hvac_esoc_min_work: float = 0.20
     hvac_esoc_max_work: float = 0.72
@@ -81,9 +79,7 @@ class BESConfig:
     eta_dis: float = 0.95
     bes_recoverability_lite: bool = True
     bes_recoverability_margin: float = 0.0
-    bes_peak_support_enabled: bool = True
     bes_peak_support_margin: float = 80.0
-    bes_carbon_aware_dispatch: bool = True
     bes_carbon_discharge_floor: float = 0.35
     bes_high_carbon_charge_floor: float = 0.45
 
@@ -100,7 +96,6 @@ class EVConfig:
     ev_soc_sigma: float = 0.08       # 初始 SOC 相对扰动（标准差）
     ev_no_trip_prob: float = 0.10    # 当日不出车概率
     ev_early_return_prob: float = 0.20  # 末次返场提前一小时概率
-    ev_carbon_quota_rate: float = 1.0
     ev_types: tuple = (
         ("private", 120, 50, 7, 5, 0.7, 0.80, 0.2, 0.95, 1.5, 1.2, -1.0, 1.0),
         ("taxi", 40, 60, 30, 20, 0.5, 0.85, 0.2, 0.90, 1.0, 0.5, -0.5, 0.8),
@@ -112,13 +107,8 @@ class EVConfig:
     ev_hard_soc_margin: float = 0.03
     ev_grid_headroom_recover: bool = True
     ev_recover_headroom_util: float = 0.85
-    ev_recover_include_hvac_headroom: bool = True
     ev_recover_headroom_reserve: float = 80.0
     ev_critical_window: float = 4.0
-    ev_must_charge_in_renewable_signal: bool = True
-    ev_service_flex_split: bool = True
-    ev_must_charge_priority: bool = True
-    nonurgent_charge_budget_enabled: bool = True
     ev_v2g_global_q_hard: float = 0.95
     ev_v2g_pressure_hard: float = 0.92
     ev_v2g_lookahead_window: int = 6
@@ -131,11 +121,9 @@ class EVConfig:
 class CarbonConfig:
     """碳强度、配额与碳市场。"""
 
-    use_external_carbon_factor: bool = True
     external_mu_min: float = 0.35
     external_mu_max: float = 0.75
     external_mu_base: float = 0.52
-    carbon_tax_rate: float = 100.0
     carbon_quota_base: float = 500.0
     carbon_lambda1: float = 40.0
     carbon_lambda2: float = 80.0
@@ -145,8 +133,6 @@ class CarbonConfig:
     mu_base: float = 0.8
     mu_pv_factor: float = 0.4
     mu_wt_factor: float = 0.2
-    carbon_load_core: bool = True
-    carbon_tax_enabled: bool = False
     carbon_daily_quota: float = 12000.0
     carbon_quota_min_step: float = 0.0
     carbon_cost_scale: float = 120.0
@@ -156,6 +142,5 @@ class CarbonConfig:
     renewable_carbon_intensity: float = 0.02
     carbon_market_price: float = 50.0
     carbon_em_norm: float = 250.0
-    carbon_synergy_w: float = 0.15
     carbon_reward_price: float = 30.0
     ec_price_carbon_weight: float = 1.0

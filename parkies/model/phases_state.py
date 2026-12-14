@@ -86,7 +86,6 @@ class CarbonState:
     carbon_queue_quota_t: float = field(init=False, repr=False)
     carbon_quota_t: float = field(init=False, repr=False)
     carbon_sig: RPCDSignals = field(init=False, repr=False)
-    carbon_synergy: float = field(init=False, repr=False)
     cc: float = field(init=False, repr=False)
     cc_tax: float = field(init=False, repr=False)
     charge_mu: float = field(init=False, repr=False)

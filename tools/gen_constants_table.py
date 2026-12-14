@@ -3,9 +3,17 @@
 
 判定规则
 --------
-一个配置字段如果在 ``specs/``、``experiments.py``、``framework/setup.py``、
-``framework/cases.py`` 中**从未被赋值**，它就是模型常量（物理/规模/协议固定值），
-而不是可调旋钮。
+一个配置字段只要满足以下任一条件，就是**实验可调旋钮**：
+
+1. 出现在任一实验的 base 覆盖或某个 case 的 overrides 里，且取值**不同于默认值**；
+2. 出现在论文协议层 `_PAPER` / 基线协议 `_BASELINE` 里，且取值不同于默认值；
+3. 属于「场景修饰与消融」族（`exp_*` 等场景开关）；
+4. 步长协议（`--step-minutes`）动态注入的 `dt` / `horizon`。
+
+显式写出默认值的 no-op 覆盖不算旋钮（也不应留在 specs 里，`make_cfg` 会拒绝
+常量覆盖）。其余字段是**模型常量**（物理/规模/协议固定值）——即使 tests/tools
+为了隔离物理而在夹具里覆盖它们，也不改变其"非实验旋钮"定位（夹具显式传
+`allow_constant_overrides=True`）。这样可调旋钮只保留真正被实验扫描的字段。
 
 产物
 ----
@@ -38,28 +46,6 @@ SCAN_TARGETS = (
 )
 
 
-# 允许使用的模型变体显式登记，避免新增测试无意解冻物理常量。
-VARIANT_KEYS = {"dt", "hvac_schedule", "gsaom_hvac_guard_enabled",
-                "rpcd_carbon_queue_warm_start", "thermal_chi",
-                # 残差强化学习的开关与尺度：实验需要能单独消融。
-                "residual_rl", "residual_scale"}
-
-
-# 原先由重复默认赋值隐式放开的实验旋钮，删除重复项后仍允许显式覆盖。
-VARIANT_KEYS.update({
-    "baseline_ev_action_tracking_w", "baseline_ev_user_service_linear_w",
-    "baseline_ev_user_service_power_w", "baseline_ev_user_service_w",
-    "baseline_ev_v2g_action_tracking_w", "baseline_ev_v2g_service_w", "baseline_instant_carbon_w",
-    "baseline_instant_comfort_w", "bes_peak_support_enabled", "carbon_cost_scale", "carbon_mu_high",
-    "carbon_mu_low", "cost_scale", "ev_hard_soc_margin", "ev_must_charge_priority",
-    "ev_service_flex_split",
-    "grid_import_envelope_enabled", "gta_precool_temp", "gta_release_temp",
-    "nonurgent_charge_budget_enabled", "renewable_carbon_intensity", "renewable_charge_weight",
-    "renewable_curtail_penalty", "renewable_curtail_scale", "renewable_discharge_weight",
-    "renewable_intensity_blend", "storage_carbon_init",
-})
-
-
 def _format_value(v) -> str:
     import numpy as np
 
@@ -72,37 +58,44 @@ def _format_value(v) -> str:
     return str(v)
 
 
-def _dynamic_override_keys() -> set:
-    """实际遍历全部实验用例，收集真实出现过的 override 键。
-
-    静态正则扫不到"通过元组/字典动态拼出来"的 override（例如 E9 的
-    ``("queue_drift_comfort_scale", 1.00)``），必须以运行时用例为准。
-    """
+def _override_samples() -> dict:
+    """收集实验 base/case、协议层、步长协议对每个字段实际给出的取值。"""
     import experiments as E
+    from parkies.framework.setup import _BASELINE, _PAPER
 
-    keys = set()
+    out: dict = {}
     for exp in E.EXPERIMENTS.values():
+        for k, v in (exp.base(None) or {}).items():
+            out.setdefault(k, []).append(v)
         for case in exp.resolve_cases():
-            keys.update(case.overrides)
-    return keys
+            for k, v in (case.overrides or {}).items():
+                out.setdefault(k, []).append(v)
+    for layer in (_PAPER, _BASELINE):
+        for k, v in layer.items():
+            out.setdefault(k, []).append(v)
+    for minutes in (15, 60):
+        for k, v in E.time_overrides(minutes).items():
+            out.setdefault(k, []).append(v)
+    return out
 
 
 def compute_constants() -> tuple[set, set]:
     """返回 (常量字段集合, 旋钮字段集合)。
 
-    判定 = 静态扫描(specs/experiments/setup/cases 里从未赋值)
-          且 运行时扫描(全部实验用例的 overrides 里从未出现)。
+    旋钮 = 被实验 base/case、协议层或步长协议以**非默认值**覆盖的字段
+          ∪ 「场景修饰与消融」族；
+    显式写默认值的 no-op 覆盖不算旋钮。其余全部冻结为模型常量；测试/工具
+    若要覆盖常量，须显式传 ``allow_constant_overrides=True``（生产路径默认拒绝）。
     """
+    from parkies.model.config import DEFAULTS
+
     cfg = CampusConfig()
     fields = set(cfg.flat_values())
-    src = "\n".join(p.read_text(encoding="utf-8-sig", errors="ignore") for p in SCAN_TARGETS)
-    static_knobs = {k for k in fields if re.search(rf"[\"']?{re.escape(k)}[\"']?\s*[=:]", src)}
-    try:
-        dyn_knobs = _dynamic_override_keys()
-    except Exception as exc:  # pragma: no cover - 生成器自检
-        print(f"[warn] 无法遍历实验用例({exc})，仅用静态扫描")
-        dyn_knobs = set()
-    knobs = (static_knobs | dyn_knobs | VARIANT_KEYS | set(FAMILIES["场景修饰与消融"])) & fields
+    samples = _override_samples()
+    scen = set(FAMILIES["场景修饰与消融"]) & fields
+    knobs = ({k for k, vals in samples.items()
+              if k in fields and k in DEFAULTS and any(v != DEFAULTS[k] for v in vals)}
+             | scen) & fields
     return fields - knobs, knobs
 
 
@@ -140,7 +133,8 @@ def render_doc(constants: set) -> str:
     out = [
         "# 模型常数表\n\n",
         f"> 由 `tools/gen_constants_table.py` 生成 · 共 **{len(constants)}** 个模型常量"
-        f"（配置字段总数 {total}，其余 {total - len(constants)} 个为实验可调旋钮）\n\n",
+        f"（配置字段总数 {total}，其余 {total - len(constants)} 个为实验可调旋钮："
+        "实验 base/case override ∪ `_PAPER`/`_BASELINE` ∪ 场景修饰族）\n\n",
         "## 与「可调旋钮」的区别\n\n",
         "| 类别 | 数量 | 含义 | 能否被实验覆盖 |\n|---|---|---|---|\n",
         f"| 模型常量 | {len(constants)} | 物理/规模/协议固定值（论文表 3-2） | ❌ `make_cfg` 会拒绝 |\n",

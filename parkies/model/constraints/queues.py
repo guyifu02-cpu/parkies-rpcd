@@ -199,9 +199,8 @@ class LyapunovQueues:
         # [spec:bes_terminal] 口径 = measure_bes_terminal(soc, cfg)（相对 bes_soc_ref）；
         # 队列字段 bes；阈值字段 bes_final_soc_dev（场景容差 BESRecoveryTolerance 优先）。
         # 日内恢复压力：gap 按容量归一，ramp 让尾段权重递增，使早期套利就受影响。
-        _bes_gap_norm = (be / max(float(cfg.bes_capacity), 1.0)
-                         if bool(cfg.bes_queue_capacity_norm)
-                         else be / max(float(cfg.bes_queue_norm), 1.0))
+        # 恢复压力按 BES 容量归一（原 bes_queue_capacity_norm 恒真，开关已删）。
+        _bes_gap_norm = be / max(float(cfg.bes_capacity), 1.0)
         _bes_ramp = (float(cfg.bes_queue_ramp_floor)
                      + (1.0 - float(cfg.bes_queue_ramp_floor))
                      * ((t + 1.0) / max(float(cfg.horizon), 1.0)))

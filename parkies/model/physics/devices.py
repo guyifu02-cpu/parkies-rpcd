@@ -29,7 +29,6 @@ class CarbonModel:
         # 碳税单价：元/吨 -> 元/kg。消费方是 physics/carbon.py 里
         # CarbonLoadController.carbon_tax_cost（getattr(carbon_model, "tax_rate")），
         # 本类不再提供同名方法，避免出现第二套碳税口径。
-        self.tax_rate = cfg.carbon_tax_rate / 1000.0
     def mu_grid(self, pv, wt, total_load):
         # Fallback legacy model.  In the environment normally uses an
         # external dynamic grid-carbon profile via env._grid_mu(t,...).

@@ -187,7 +187,7 @@ def probe_branch_matrix() -> dict:
     out = {}
     for name, ly, overrides in BRANCH_MATRIX:
         cfg, env = make_env(2024, lyapunov_enabled=ly, ly_safety_layer=True,
-                            overrides=dict(overrides))
+                            overrides=dict(overrides), allow_constant_overrides=True)
         traj = rollout_policy(env, rule_policy)
         m = compute_metrics(traj, cfg, env)
         entry = {

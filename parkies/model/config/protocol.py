@@ -40,7 +40,6 @@ class ExperimentConfig:
     exp_source_noise: bool = False
     exp_base_noise: bool = False
     exp_carbon_up: bool = False
-    exp_carbon_noise: bool = False
     exp_hot_day: bool = False
     exp_load_up: bool = False
     exp_source_down: bool = False

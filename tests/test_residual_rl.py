@@ -18,7 +18,8 @@ from parkies.model.reference import reference_net
 
 
 def _env(**overrides):
-    cfg, env = make_env(2024, overrides=overrides or None)
+    cfg, env = make_env(2024, overrides=overrides or None,
+                        allow_constant_overrides=True)
     return cfg, env
 
 

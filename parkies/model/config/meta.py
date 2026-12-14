@@ -17,7 +17,7 @@ FAMILIES: Dict[str, List[str]] = {
         'omit_signal', 'exp_source_noise',
         'exp_base_noise',
         'exp_carbon_up',
-        'exp_carbon_noise',
+
         'exp_hot_day',
         'exp_load_up',
         'exp_source_down',
@@ -45,15 +45,15 @@ FAMILIES: Dict[str, List[str]] = {
         'action_dim', 'state_dim',
     ],
     'BES 物理': [
-        'bes_capacity', 'bes_carbon_aware_dispatch', 'bes_carbon_discharge_floor', 'bes_high_carbon_charge_floor',
-        'bes_p_max', 'bes_peak_support_enabled', 'bes_peak_support_margin', 'bes_queue_capacity_norm',
-        'bes_queue_decay', 'bes_queue_norm', 'bes_queue_ramp_floor', 'bes_recoverability_guard',
+        'bes_capacity', 'bes_carbon_discharge_floor', 'bes_high_carbon_charge_floor',
+        'bes_p_max', 'bes_peak_support_margin',
+        'bes_queue_decay', 'bes_queue_ramp_floor', 'bes_recoverability_guard',
         'bes_recoverability_lite', 'bes_recoverability_margin', 'bes_recovery_tolerance', 'bes_soc_init',
         'bes_soc_max', 'bes_soc_min', 'bes_soc_ref', 'bes_switch_w',
         'bes_unified_queue_eps', 'bes_unified_queue_gain', 'eta_ch', 'eta_dis',
     ],
     'HVAC 热模型': [
-        'hvac_b', 'hvac_base_in_renewable_signal', 'hvac_esoc_deadband',
+        'hvac_b', 'hvac_esoc_deadband',
         'hvac_esoc_in_state', 'hvac_esoc_interior_guard', 'hvac_esoc_max_off', 'hvac_esoc_max_work',
         'hvac_esoc_min_off', 'hvac_esoc_min_work',
         'hvac_esoc_target_off', 'hvac_esoc_target_prework',
@@ -72,31 +72,31 @@ FAMILIES: Dict[str, List[str]] = {
         'gta_precool_temp', 'gta_release_temp',
     ],
     'EV 车队与服务': [
-        'ev_arrival_sigma', 'ev_carbon_quota_rate', 'ev_critical_window',
+        'ev_arrival_sigma', 'ev_critical_window',
         'ev_deadline_queue_decay', 'ev_deadline_queue_eps',
         'ev_deadline_queue_gain', 'ev_deadline_recoverability_guard', 'ev_deg_cost_ch', 'ev_deg_cost_dis',
         'ev_deg_cost_w', 'ev_early_return_prob', 'ev_enabled',
         'ev_eta_ch', 'ev_eta_dis',
         'ev_grid_headroom_recover', 'ev_hard_soc_margin',
-        'ev_must_charge_in_renewable_signal', 'ev_must_charge_priority', 'ev_no_trip_prob',
+        'ev_no_trip_prob',
         'ev_recover_headroom_reserve',
-        'ev_recover_headroom_util', 'ev_recover_include_hvac_headroom',
-        'ev_service_flex_split', 'ev_soc_sigma',
+        'ev_recover_headroom_util',
+        'ev_soc_sigma',
         'ev_soft_pressure_warn_frac', 'ev_soft_pressure_warn_steps', 'ev_stochastic', 'ev_types',
         'ev_v2g_global_q_hard', 'ev_v2g_lookahead_window',
 
         'ev_v2g_pressure_hard',
-        'nonurgent_charge_budget_enabled',
+
     ],
     '碳交易与碳因子': [
         'carbon_L1', 'carbon_L2', 'carbon_cost_scale', 'carbon_daily_quota',
         'carbon_em_norm', 'carbon_lambda1', 'carbon_lambda2', 'carbon_lambda3',
-        'carbon_load_core', 'carbon_market_price', 'carbon_mu_high', 'carbon_mu_low',
-        'carbon_queue_budget_mode', 'carbon_queue_decay', 'carbon_queue_eps', 'carbon_quota_base',
-        'carbon_quota_min_step', 'carbon_reward_price', 'carbon_synergy_w', 'carbon_tax_enabled',
-        'carbon_tax_rate', 'ec_price_carbon_weight', 'external_mu_base', 'external_mu_max',
+        'carbon_market_price', 'carbon_mu_high', 'carbon_mu_low',
+        'carbon_queue_budget_mode', 'carbon_queue_decay', 'carbon_quota_base',
+        'carbon_quota_min_step', 'carbon_reward_price',
+        'ec_price_carbon_weight', 'external_mu_base', 'external_mu_max',
         'external_mu_min', 'mu_base', 'mu_pv_factor', 'mu_wt_factor',
-        'use_external_carbon_factor',
+
     ],
     '可再生能源': [
         'pv_peak_kw', 'renewable_carbon_intensity', 'renewable_charge_weight', 'renewable_curtail_penalty',
@@ -104,7 +104,7 @@ FAMILIES: Dict[str, List[str]] = {
         'renewable_low_quantile', 'renewable_net_margin_tol', 'storage_carbon_init', 'wt_rated',
     ],
     '电网与购电': [
-        'grid_contract_cap', 'grid_envelope_reserve', 'grid_import_envelope_enabled', 'grid_peak_core_w',
+        'grid_contract_cap', 'grid_envelope_reserve', 'grid_peak_core_w',
         'grid_peak_ref', 'grid_peak_soft_ref', 'grid_queue_norm', 'grid_ramp_core_w',
         'grid_scale', 'late_window_grid_cap', 'peak_queue_eps',
     ],
@@ -123,19 +123,19 @@ FAMILIES: Dict[str, List[str]] = {
         'ges_bes_recover_margin_frac',
     ],
     'GSAOM 安全动作修正': [
-        'gsaom_apply_to_lyapunov_only', 'gsaom_bes_guard_allow_terminal_discharge', 'gsaom_bes_guard_enabled', 'gsaom_bes_guard_eps_kw',
-        'gsaom_bes_guard_margin_kwh', 'gsaom_carbon_guard_enabled', 'gsaom_carbon_guard_eps_kw', 'gsaom_carbon_guard_min_mu',
-        'gsaom_carbon_guard_quota_relax', 'gsaom_carbon_guard_safety_margin', 'gsaom_carbon_path_strict', 'gsaom_carbon_trim_bes',
-        'gsaom_carbon_trim_ev_first', 'gsaom_enabled', 'gsaom_ev_guard_enabled',
+        'gsaom_bes_guard_eps_kw',
+        'gsaom_bes_guard_margin_kwh', 'gsaom_carbon_guard_eps_kw', 'gsaom_carbon_guard_min_mu',
+        'gsaom_carbon_guard_quota_relax', 'gsaom_carbon_guard_safety_margin', 'gsaom_carbon_path_strict',
+
         'gsaom_ev_guard_eps_kw', 'gsaom_hvac_guard_enabled', 'gsaom_hvac_guard_eps_kw', 'gsaom_hvac_guard_interior_gain',
-        'gsaom_hvac_guard_use_interior',
+
     ],
     'Lyapunov 队列': [
         'drift_scale', 'lyapunov_enabled', 'queue_drift_bes_scale', 'queue_drift_carbon_scale',
         'queue_drift_ev_scale',
     ],
     'RPCD 信号': [
-        'rpcd_carbon_queue_daily_margin', 'rpcd_carbon_queue_warm_start', 'rpcd_net_renewable_enabled',
+        'rpcd_carbon_queue_daily_margin', 'rpcd_carbon_queue_warm_start',
     ],
     '安全层': [
         'ly_safety_layer', 'safe_mode',
@@ -242,14 +242,12 @@ STRUCTURED: Dict[str, Dict] = {
 #: 运行时派生量：由 setup/环境填写，实验不得覆盖
 DERIVED = ('state_dim', 'action_dim')
 
-
 def field_family(field: str) -> str:
     '返回字段所属族；未登记时抛 KeyError（门禁负责发现）。'
     for _fam, _names in FAMILIES.items():
         if field in _names:
             return _fam
     raise KeyError(field)
-
 
 def all_fields() -> List[str]:
     '返回全部登记字段（去重、保持族内顺序）。'
@@ -258,11 +256,9 @@ def all_fields() -> List[str]:
         out.extend(_names)
     return out
 
-
 def unit_of(field: str) -> str:
     '返回字段单位（族级默认）。'
     return FAMILY_UNITS.get(field_family(field), )
-
 
 def is_derived(field: str) -> bool:
     '该字段是否由运行时派生（不应出现在实验 overrides 里）。'
