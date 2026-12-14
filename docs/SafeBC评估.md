@@ -125,7 +125,7 @@ HVAC 舒适带投影（137 次）。关闭 Safe-BC 的同一探针（种子 42�
   在不改代码的前提下用同一缓存跑两臂。因此采用两个提交：
   - **开臂**：`413ab49`（Safe-BC 默认开启），`runs/round3` 干净缓存；
   - **关臂**：`43592ef`（只把 `from_cfg` 里 `getattr(cfg, "safe_bc_enabled", True)` 的默认值改为
-    `False`，其余代码逐字相同；`git diff 413ab49 43592ef` 仅 1 文件 2 行），缓存因 HEAD 变化自动失效并重训。
+    `False`，其余代码逐字相同；`git diff 413ab49 43592ef` 仅 1 文件、+2/−1 行），缓存因 HEAD 变化自动失效并重训。
   - 两臂的非学习基线（fixed0/0.5/1、fixed-ch/dis、rule、purelyap）逐格完全一致（脚本核对），
     证明环境、测试日与缓存没有混入其他差异。
 - 回合数：25（任务最低要求）、50（"能加 50 更好"）、100（看 Safe-BC 有效窗口拉长后的趋势）。
@@ -264,12 +264,15 @@ HVAC 舒适带投影（137 次）。关闭 Safe-BC 的同一探针（种子 42�
 | `CampusConfig` 注册配置字段（`check_config_meta` / `docs/参数手册.md`） | 263 | 263 | 0（safe_bc_* 本就不在其中） |
 | `DDPGConfig` 算法超参字段（含 4 个 `safe_bc_*`） | 19 | 15 | **−4** |
 | 算法配置字段名（`check_cfg_reads`，跨 DDPG/TD3/SAC/AgentBase 去重） | 39 | 35 | **−4** |
-| 校园级可选覆盖钩子 `getattr(cfg, 未登记名)`（`check_cfg_reads`） | 11 | 7 | **−4** |
+| `setup.py::_AGENT_OPTIONS` 校园级可选覆盖键 | 10 | 6 | **−4** |
+| `check_cfg_reads` 的"可选覆盖钩子"处数（`getattr(cfg, 未登记名)`） | 11 | 11 | 0（4 个 `safe_bc_*` getattr 原被算作算法字段，故不在此计数） |
 | 训练日志 `SafeBC*` 列 | 4 | 0 | −4 |
 | 新增配置参数 | — | 0 | 0 |
 
-即**可调参数净减 4 个（两处暴露各减 4），未新增任何参数**；`CampusConfig` 的 263 个注册字段不变。
-若要求 263 本身下降，需要另删已登记配置字段（不在本任务范围）。
+即**Safe-BC 相关的 4 个可调参数（`safe_bc_enabled/lambda/start_ep/warmup_steps`）被完整移除**：
+`DDPGConfig` 19→15、算法配置字段名 39→35、`_AGENT_OPTIONS` 10→6；`CampusConfig` 的 263 个注册字段
+不变（`safe_bc_*` 从来只是可选覆盖钩子）；未新增任何参数。若验收要求 `check_config_meta` 的 263
+本身下降，需要另删已登记配置字段（不在本任务范围）。
 
 ---
 
@@ -277,24 +280,34 @@ HVAC 舒适带投影（137 次）。关闭 Safe-BC 的同一探针（种子 42�
 
 ### 4.1 测试
 
-- 删除前：`python -m pytest -q` → **254 passed**（`runs/safe_bc_eval/pytest_baseline.log`）。
-- 删除后：`python -m pytest -q` → **TBD_PYTEST**。
-- 删掉的测试都是直接测试被删机制的（`test_ev_target_only_learns_flexible_charge`、
-  `test_masked_loss_and_gradient`、`test_distillation_warmup_and_disable`、`test_no_safety_intervention_has_no_teacher`、
+- 删除前：`python -m pytest -q` → **254 passed in 46.02s**（`runs/safe_bc_eval/pytest_baseline.log`）。
+- 删除后：`python -m pytest -q` → **254 passed in 37.49s**（`runs/safe_bc_eval/pytest_after.log`）。
+- 删掉 7 条直接测试被删机制的用例（`test_ev_target_only_learns_flexible_charge`、`test_masked_loss_and_gradient`、
+  `test_distillation_warmup_and_disable`、`test_no_safety_intervention_has_no_teacher`（2 参数）、
   `test_net_loss_crosses_direction_and_masks_other_resources`、`test_mandatory_charge_not_a_learned_correction`），
-  并新增契约测试锁定：Actor 更新只有 RL 项、无 `SafeBC*` 键；`safe_bc.py` / `supervision.py` 不再可导入；
-  `safe_bc_*` 覆盖键被 `make_env` 拒绝；回放池拒收 `meta`。
+  新增/改写 8 条契约用例锁定：Actor 更新只有 RL 项且无 `SafeBC*` 键；`safe_bc.py` / `supervision.py`
+  不再可导入；`safe_bc_*` 覆盖键被 `make_env` 拒绝；回放池拒收 `meta`；td3/sac/ddpg 更新统计无 `SafeBC*`。
+  总数保持 **254**。
 
 ### 4.2 回归与门禁
 
-- `python tools/run_gates.py` → **TBD_GATES**。
-- `tests/golden/dispatch_v2.json` 已重捕获：`train_tiny` 里唯一变化是 4 个 `SafeBC*` 日志列被删除，
-  `lyddpg/ddpg/td3/sac` 的数值指标逐位不变（8 回合训练里 Safe-BC 尚未生效：首次生效在第 21 回合）。
+- `python tools/run_gates.py` → **9 项全部通过**（配置元数据、配置读取纪律、指标列对齐、阶段流一致性、
+  BES 终端偏差、V2G 碳符号、模型常数表、pytest 254 passed、回归探针 0 差异）
+  （`runs/safe_bc_eval/gates_before_commit.log`）。
+- `tests/golden/dispatch_v2.json` 已重捕获：`train_tiny` 里唯一变化是 4 个 `SafeBC*` 日志列被删除
+  （16 行删除、0 行新增/数值修改），`lyddpg/ddpg/td3/sac` 的数值指标逐位不变
+  （8 回合训练里 Safe-BC 尚未生效：首次生效在第 21 回合；删除也不改变随机数消耗顺序）。
   其余探针（env_dims / policy_rollout / branch_matrix / agent_iface / cases）无变化。
+- 删除规模：`git diff 413ab49..1eea997 -- parkies tests` = **85 insertions / 283 deletions（净 −198 行）**；
+  其中核心包 `parkies/` 净 −135 行（33+/168−），测试代码净 −47 行（52+/99−），golden 基线 −16 行。
 
 ### 4.3 删除等价性：最终提交逐格复现"显式关闭"臂
 
-`TBD_FINAL_VERIFY`
+删除提交 `1eea997` 在 25/50/100 回合上各自重新训练并评估（`runs/round3` 干净缓存，缓存键为 `1eea997`），
+与关臂 `43592ef` 的对应结果比较：**三个回合数 × 30 格（10 条策略 × 3 测试日）= 90 格，全部 9 个指标字段
+逐格完全一致（差值 0，阈值 1e-9）**；RL 行的检查点选择也一致（100 回合：s42 选第 100 回合、s123 选第 25、
+s2024 选第 75）。即：**删除 Safe-BC 代码后的默认行为，与"保留代码但显式关闭 Safe-BC"逐位等价**，
+没有引入任何额外行为变化（`runs/safe_bc_eval/final_ep{25,50,100}_metrics.json` vs `off_ep*_metrics.json`）。
 
 复现命令（两臂都在自己的 HEAD 上重训，缓存键绑定提交）：
 
@@ -311,8 +324,8 @@ python tools/measure_round3.py metrics --seeds 42 123 2024 --episodes 25
 
 ## 5. 复现与产物
 
-- 开/关指标 JSON：`runs/safe_bc_eval/on_ep{25,50,100}_metrics.json`、`off_ep{25,50,100}_metrics.json`
-  （`runs/` 不入库）；对应训练日志 `on_ep*.log` / `off_ep*.log`。
+- 开/关/删除后指标 JSON：`runs/safe_bc_eval/on_ep{25,50,100}_metrics.json`、`off_ep{25,50,100}_metrics.json`、
+  `final_ep{25,50,100}_metrics.json`（`runs/` 不入库）；对应训练日志 `on_ep*.log` / `off_ep*.log` / `final_ep*.log`。
 - 机制探针：`runs/safe_bc_eval/probe_on_ep50_s42.json`、`probe_off_ep50_s42.json`。
 - 配对汇总（含 bootstrap CI）：`python runs/safe_bc_eval/analyze.py 25 50 100`。
 - 回归：`tests/golden/dispatch_v2.json`（重捕获）。
@@ -324,8 +337,8 @@ python tools/measure_round3.py metrics --seeds 42 123 2024 --episodes 25
 1. **正式档 300 回合**：本评估按任务要求做到 25/50、加跑到 100 回合；论文主表若用 300 回合，
    建议在正式档上再跑一次"开/关"对照确认结论（预期一致，但这是论文可复现性的一部分）。
 2. **263 参数口径**：`CampusConfig` 注册字段数不会因本次删除变化（`safe_bc_*` 原本不在其中）；
-   可调参数实际净减 4 个（算法字段 39→35、可选钩子 11→7）。若验收要求 `check_config_meta`
-   的 263 本身下降，需要另开一项删除已登记配置字段。
+   可调参数实际净减 4 个（`DDPGConfig` 19→15、算法字段 39→35、`_AGENT_OPTIONS` 10→6）。
+   若验收要求 `check_config_meta` 的 263 本身下降，需要另开一项删除已登记配置字段。
 3. **历史文档引用**：`docs/代码复杂度检测.md`、`docs/代码质量清单.md`、`docs/模块化与时间尺度.md`
    仍提到旧 `safe_bc.py` / `_safe_bc_loss` / `supervision.py`；它们是历史快照，本次未改。
    `tools/check_cfg_reads.py` 的注释仍以 `safe_bc_*` 为例说明可选钩子（tools 不在本次所有权内）。
