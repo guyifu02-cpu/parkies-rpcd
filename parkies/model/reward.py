@@ -1,4 +1,17 @@
-"""奖励分项与目标函数。按步内状态计算，结果写入当前 RewardState。"""
+"""奖励分项与目标函数。按步内状态计算，结果写入当前 RewardState。
+
+标量目标 = -(经济 econ + 碳排放 carbon + 约束漂移 drift + 必要终端惩罚 terminal)，
+四组分量分别写入 RewardState.r_econ / r_carbon / r_drift / r_terminal。
+
+EV 服务保障只保留一条动态可行能量边界 E_low = max(E_min, E_dep - R)：V2G 余量、
+截止缺口与紧急充电功率全部由它派生，并由安全层投影强制执行。因此 EV 的分段惩罚、
+机会成本、离站服务成本、恢复债务、截止队列压力与安全间隙是对同一条硬边界的
+重复惩罚，不再计入标量目标；但它们的诊断量仍逐项计算并保留在 RewardState 与
+指标表中（论文图表要用）。
+
+基线路径（costs.instant_baseline_reward 为真）是论文表 4-7 的对照口径，
+按原样保留，不参与四组收敛。
+"""
 
 from __future__ import annotations
 
@@ -19,6 +32,7 @@ def _smoothing_cost(ctx: StepContext, intent: ActionState):
 
 
 def _asymmetric_penalty(ctx: StepContext, costs: RewardState):
+    # [spec:ev_service] EV 低 SOC 分段惩罚：诊断量，不再计入标量目标。
     costs.ev_asym_pen = 0.0
     ev_price_w_pen = max(0.5, ctx.data["price"][min(ctx.t, ctx.cfg.horizon - 1)] / ctx.cfg.ev_price_reference)
     for index in range(ctx.env.ev.n_types):
@@ -50,6 +64,7 @@ def _asymmetric_penalty(ctx: StepContext, costs: RewardState):
 
 
 def _opportunity_cost(ctx: StepContext, res: ResourceState, carbon: CarbonState):
+    # [spec:ev_service] 前瞻机会成本：诊断量，不再计入标量目标。
     opp_cost = 0.0
     if _ev._ev_enabled(ctx.env):
         remain = ctx.cfg.horizon - ctx.t
@@ -72,6 +87,7 @@ def _opportunity_cost(ctx: StepContext, res: ResourceState, carbon: CarbonState)
 
 
 def _thermal_bonus(ctx: StepContext, res: ResourceState):
+    # 预冷/释放热信用：诊断量，不再计入标量目标。
     gta_bonus = 0.0
     if res.gta_phase == "precool":
         gta_bonus += (
@@ -92,6 +108,7 @@ def _thermal_bonus(ctx: StepContext, res: ResourceState):
 
 def _shape_ev_costs(ctx: StepContext, res: ResourceState, costs: RewardState, opp_cost):
     # [spec:ev_service] 分开记录执行后缺口与队列压力，保持实验的独立消融开关。
+    # 返回的 (恢复债务, 机会成本) 只作诊断，不再进入标量目标。
     costs.ev_safety_every_step = costs.c_safe * res.safety_gap
     if costs.instant_baseline_reward and bool(ctx.cfg.baseline_disable_ev_safety_reward):
         costs.ev_safety_every_step = 0.0
@@ -192,6 +209,7 @@ def _instant_objective(
 
 
 def _service_cost(ctx: StepContext, res: ResourceState, costs: RewardState):
+    # [spec:ev_service] 离站服务成本：诊断量，不再计入标量目标。
     costs.ev_service_cost = 0.0
     for i, state in enumerate(res.ev_states_post):
         deficit = max(0.0, ctx.env.ev.ref_kwh_by_type[i] - ctx.env.soc_ev[i])
@@ -209,6 +227,54 @@ def _service_cost(ctx: StepContext, res: ResourceState, costs: RewardState):
         costs.ev_service_cost *= getattr(ctx.cfg, "ev_core_service_keep", 0.0)
 
 
+def _objective_groups(
+    ctx: StepContext,
+    res: ResourceState,
+    carbon: CarbonState,
+    queues: QueueState,
+    costs: RewardState,
+    energy_cost,
+    smooth,
+    deg_cost,
+    dt,
+):
+    """把标量目标拆成四组分量。
+
+    组内每一项的公式、单位与权重与原长表达式逐项一致，只是由"一个长表达式"
+    改为四组显式求和，便于逐组诊断与论文对照。
+
+    * econ     ：购电成本、弃电、EV 退化成本、动作平滑、电网峰值/爬坡软惩罚
+    * carbon   ：碳账本目标（碳价/交易口径由 carbon_load_core 决定）
+    * drift    ：Lyapunov 队列耦合漂移、HVAC 队列漂移、BES 瞬时 SOC 偏差、协调裁剪
+    * terminal ：EV 离站缺口终端惩罚 + 末时段日末 BES 终端偏差
+    """
+    econ = (
+        ctx.cfg.V_medium * energy_cost
+        + costs.curtail_obj
+        + deg_cost
+        + smooth
+        + costs.grid_peak_soft
+        + costs.grid_ramp_soft
+    )
+    carbon_group = (
+        carbon.carbon_obj
+        if ctx.cfg.carbon_load_core
+        else (carbon.cc_tax - carbon.r_ev_carbon + carbon.carbon_synergy)
+    )
+    drift = (
+        (queues.d_coupled if ctx.cfg.lyapunov_enabled else 0.0) / queues.drift_scale
+        + costs.hvac_soc_drift_cost
+        + ctx.cfg.soc_instant_w * (res.be / max(ctx.cfg.soc_scale, 1)) ** 2 * dt
+        + float(costs.coord_trim_pen)
+    )
+    # [spec:ev_service] 离站缺口终端惩罚：res.terminal_gap = measure_ev_service(...)
+    # [spec:bes_terminal] 终端恢复惩罚：res.bes_terminal_dev = measure_bes_terminal(...)
+    terminal = costs.c_terminal * res.terminal_gap
+    if ctx.t == ctx.cfg.horizon - 1:
+        terminal += 2.0 * res.bes_terminal_dev
+    return econ, carbon_group, drift, terminal
+
+
 def compute_reward(
     ctx: StepContext,
     intent: ActionState,
@@ -221,9 +287,11 @@ def compute_reward(
     energy_cost = costs.ecost / ctx.cfg.cost_scale
     comfort = float(np.mean(res.cv)) / ctx.cfg.comfort_scale
     smooth = _smoothing_cost(ctx, intent)
+    # 诊断口径保留项：EV 服务由 E_low 硬边界保证，以下分项不再计入标量目标，
+    # 但仍逐项计算（其中三项没有对应的 RewardState 字段与指标列）。
     _asymmetric_penalty(ctx, costs)
-    opp_cost = _opportunity_cost(ctx, res, carbon)
-    gta_bonus = _thermal_bonus(ctx, res)
+    _opp_cost = _opportunity_cost(ctx, res, carbon)
+    _gta_bonus = _thermal_bonus(ctx, res)
     deg_cost_raw = (
         float(ctx.cfg.ev_deg_cost_dis) * res.ed * ctx.cfg.dt + float(ctx.cfg.ev_deg_cost_ch) * res.ec * ctx.cfg.dt
     )
@@ -241,7 +309,7 @@ def compute_reward(
             "instant_ev_service",
         )
     )
-    ev_recover_cost, opp_cost = _shape_ev_costs(ctx, res, costs, opp_cost)
+    _ev_recover_cost, _opp_cost = _shape_ev_costs(ctx, res, costs, _opp_cost)
     _grid_scale = max(float(ctx.cfg.grid_scale), 1.0)
     costs.grid_peak_soft = (
         float(ctx.cfg.grid_peak_core_w) * (max(res.gb - float(ctx.cfg.grid_peak_soft_ref), 0.0) / _grid_scale) ** 2
@@ -260,42 +328,20 @@ def compute_reward(
     costs.ev_safety_every_step *= dt
     costs.dissat *= dt
     if costs.instant_baseline_reward:
+        # 基线口径（论文表 4-7 对照）保持原样：即时目标 + 离站服务成本。
         obj = _instant_objective(ctx, res, carbon, costs, energy_cost, comfort, smooth, deg_cost, mode)
     else:
-        obj = (
-            ctx.cfg.V_medium * energy_cost
-            + costs.curtail_obj
-            + (queues.d_coupled if ctx.cfg.lyapunov_enabled else 0.0) / queues.drift_scale
-            + ctx.cfg.soc_instant_w * (res.be / max(ctx.cfg.soc_scale, 1)) ** 2 * dt
-            + smooth
-            + costs.ev_asym_pen
-            + opp_cost * dt
-            + (
-                carbon.carbon_obj
-                if ctx.cfg.carbon_load_core
-                else (carbon.cc_tax - carbon.r_ev_carbon + carbon.carbon_synergy)
-            )
-            + costs.dissat
-            + gta_bonus * dt
-            + deg_cost
-            + costs.ev_safety_every_step
-            + ev_recover_cost * dt
-            + costs.ev_deadline_cost
-            + costs.grid_peak_soft
-            + costs.grid_ramp_soft
-            + costs.hvac_soc_drift_cost
-            + float(costs.coord_trim_pen)
+        # 四组显式分量；reward = -(econ + carbon + drift + terminal)。
+        r_econ, r_carbon, r_drift, r_terminal = _objective_groups(
+            ctx, res, carbon, queues, costs, energy_cost, smooth, deg_cost, dt
         )
+        costs.set_groups(r_econ, r_carbon, r_drift, r_terminal)
+        obj = r_econ + r_carbon + r_drift + r_terminal
     _service_cost(ctx, res, costs)
     # [spec:ev_service] 离站缺口和 [spec:bes_terminal] 日末电池偏差均按原时点加入。
     costs.ev_service_cost *= dt
-    obj += costs.ev_service_cost
-
-    # [spec:ev_service] 离站缺口终端惩罚：res.terminal_gap = measure_ev_service(...)
-    # [spec:bes_terminal] 终端恢复惩罚：res.bes_terminal_dev = measure_bes_terminal(...)
-    if not costs.instant_baseline_reward:
-        obj += costs.c_terminal * res.terminal_gap
-        if ctx.t == ctx.cfg.horizon - 1:
-            obj += 2.0 * res.bes_terminal_dev
+    if costs.instant_baseline_reward:
+        # 基线口径不变：离站服务成本仍按对照口径计入即时基线分支。
+        obj += costs.ev_service_cost
 
     costs.reward = -float(obj)

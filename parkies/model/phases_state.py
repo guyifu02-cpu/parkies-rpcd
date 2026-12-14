@@ -121,13 +121,13 @@ class QueueState:
     bes_eps_eff: float = field(init=False, repr=False)
     bes_pressure: float = field(init=False, repr=False)
     ev_deadline_norm_mean: float = field(init=False, repr=False)
-    hvac_queue_arrival: np.ndarray = field(init=False, repr=False)
+    hvac_queue_arrival: np.ndarray = field(init=False, repr=False)  # 兼容字段：舒适队列已删除，恒为 0
     hvac_queue_pressure: np.ndarray = field(init=False, repr=False)
     q_prev: dict[str, Any] = field(init=False, repr=False)
     d_coupled: float = field(init=False, repr=False)
     dbes: float = field(init=False, repr=False)
     dca: float = field(init=False, repr=False)
-    dcomfort: float = field(init=False, repr=False)
+    dcomfort: float = field(init=False, repr=False)  # 兼容字段：舒适队列已删除，恒为 0
     dev: float = field(init=False, repr=False)
     dg: float = field(init=False, repr=False)
     dpeak: float = field(init=False, repr=False)
@@ -156,8 +156,23 @@ class RewardState:
     grid_peak_soft: float = field(init=False, repr=False)
     grid_ramp_soft: float = field(init=False, repr=False)
     hvac_soc_drift_cost: float = field(init=False, repr=False)
+    r_carbon: float = 0.0
+    r_drift: float = 0.0
+    r_econ: float = 0.0
+    r_terminal: float = 0.0
     recover_deficit_sum: float = field(init=False, repr=False)
     reward: float = field(init=False, repr=False)
+
+    def set_groups(self, econ: float, carbon: float, drift: float, terminal: float) -> None:
+        """一次性写入标量目标的四个分量（经济/碳/约束漂移/终端）。
+
+        四组分量由 reward.py 的 _objective_groups 计算；写入集中在本方法内，
+        保证 RewardState 的四个分量字段始终成组更新、不会半新半旧。
+        """
+        self.r_econ = float(econ)
+        self.r_carbon = float(carbon)
+        self.r_drift = float(drift)
+        self.r_terminal = float(terminal)
 
 
 @dataclass(slots=True)
