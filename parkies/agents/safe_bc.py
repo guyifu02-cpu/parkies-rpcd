@@ -15,12 +15,23 @@ def masked_loss(pred, meta):
         return None
     mask = valid.clamp(0., 1.) * (rows * masks).clamp(0., 1.)
     if pred.shape[1] in (4, 6):
-        # 有符号净动作的两侧共用一个自由度。方向相反时仍需有越过零点的梯度。
+        # 每一对通道是同一自由度的正负两路（充/放）。监督目标必须还原成
+        # 有符号净量，否则设备接口（6 维）与自由度数（3 维）量纲不一致；
+        # EV 两路同理：安全层给的是逐车动作，净量才是策略能表达的形式。
         def net(x):
-            return torch.cat((x[:, :4:2] - x[:, 1:4:2], x[:, 4:]), dim=1)
+            parts = [x[:, 0:1] - x[:, 1:2], x[:, 2:3] - x[:, 3:4]]
+            if x.shape[1] == 6:
+                parts.append(x[:, 4:5] - x[:, 5:6])
+            return torch.cat(parts, dim=1)
+
+        def pair_mask(m):
+            parts = [torch.maximum(m[:, 0:1], m[:, 1:2]), torch.maximum(m[:, 2:3], m[:, 3:4])]
+            if m.shape[1] == 6:
+                parts.append(torch.maximum(m[:, 4:5], m[:, 5:6]))
+            return torch.cat(parts, dim=1)
 
         pred, target = net(pred), net(target)
-        mask = torch.cat((torch.maximum(mask[:, :4:2], mask[:, 1:4:2]), mask[:, 4:]), dim=1)
+        mask = pair_mask(mask)
     count = mask.sum()
     if count.item() <= 0:
         return None

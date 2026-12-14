@@ -34,11 +34,14 @@ def test_net_loss_crosses_direction_and_masks_other_resources():
 
 
 def test_mandatory_charge_not_a_learned_correction():
+    # EV 两路是同一自由度的正负两面，监督目标按净量比较：
+    # 强制充电被扣掉后只剩 V2G 0.2，净量目标就是 -0.2。
     meta = _meta([0.] * 6, [0., 0., 0., 0., 0., 4.], [0., 0., 0., 0., 12., 2.], [10.] * 6)
     pred = torch.ones(1, 6, requires_grad=True)
     loss = masked_loss(pred, meta)
+    assert loss.item() == pytest.approx(.2 ** 2)
     loss.backward()
-    torch.testing.assert_close(pred.grad, torch.tensor([[0., 0., 0., 0., 0., 1.6]]))
+    torch.testing.assert_close(pred.grad, torch.tensor([[0., 0., 0., 0., .4, -.4]]))
 
 
 def test_paper_noise_schedule_does_not_change_baseline():

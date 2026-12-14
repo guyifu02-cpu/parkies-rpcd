@@ -89,12 +89,15 @@ def test_update_stats_are_a_copy(method):
 def test_net_actor_exploration_and_recovery(ev):
     cfg, env = make_env(2024, overrides=dict(ev_enabled=ev))
     agent = build_agent("lyddpg", cfg, cfg.state_dim)
-    assert agent.actor.net[-2].out_features == (4 if ev else 2)
+    assert agent.actor.net[-2].out_features == (3 if ev else 2)
     state = env.reset()
     for action in (agent.random_action(), agent.act(state), agent.act(state, explore=True)):
         assert action.shape == (cfg.action_dim,)
         assert np.all((action >= 0) & (action <= 1))
         assert action[0] * action[1] == action[2] * action[3] == 0
+        if ev:
+            # EV 合并成一个有符号净量：车队层面不能同时充放电。
+            assert action[4] * action[5] == 0
 
 
 def test_removed_teacher_options_are_rejected():
@@ -105,11 +108,11 @@ def test_removed_teacher_options_are_rejected():
 
 def test_actor_gradient_and_symmetric_net_actions():
     from parkies.agents.networks import BudgetActor
-    latent = torch.tensor([[.6, -.3, -.6, .2]], requires_grad=True)
+    latent = torch.tensor([[.6, -.3, -.6]], requires_grad=True)
     actions = BudgetActor.decode(latent)
-    torch.testing.assert_close(actions, torch.tensor([[.6, 0., 0., .3, .2, .6]]))
+    torch.testing.assert_close(actions, torch.tensor([[.6, 0., 0., .3, 0., .6]]))
     actions.sum().backward()
-    torch.testing.assert_close(latent.grad, torch.tensor([[1., -1., .5, .5]]))
+    torch.testing.assert_close(latent.grad, torch.tensor([[1., -1., -1.]]))
 
 
 def test_legacy_actor_rejected_before_loading(tmp_path):

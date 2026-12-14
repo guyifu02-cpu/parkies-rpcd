@@ -77,7 +77,7 @@ class DDPGAgent(DeterministicAgent):
     def random_action(self):
         if not self.cfg.aggregate_budgets:
             return super().random_action()
-        latent = np.random.uniform(-1., 1., self.action_dim - 2).astype(np.float32)
+        latent = np.random.uniform(-1., 1., self.action_dim // 2).astype(np.float32)
         return self.actor.decode(torch.from_numpy(latent)).numpy()
 
     @torch.no_grad()
