@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 
 from parkies.model.coordination import ev_bids
+from parkies.model.physics import feasible as _feasible
 from parkies.model.resources import bes as _bes_res
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
@@ -157,7 +158,15 @@ def direct_budgets(env, t, hp, envelope, intent, *, enabled, comfort, hvac_min, 
     hvac = intent["hvac_ch"] - intent["hvac_dis"]
     limits = envelope.hvac_ch_max_by_building if hvac >= 0 else envelope.hvac_dis_max_by_building
     ratio = (hp + hvac * limits) / np.maximum(cfg.hvac_p_max, 1e-6)
-    hp = _hvac_res._project_hvac_physical_ratio(env, t, ratio, enabled, comfort, hvac_min) * cfg.hvac_p_max
+    # 包络已带出物理比例带时直接复用；输入落在投影像内时投影恒等，直接
+    # 乘回功率（与旧实现的 `P(ratio)*pmax` 逐位一致），只有真正越界时才裁剪。
+    band = getattr(envelope, "hvac_band", None)
+    if _feasible.hvac_projection_is_identity(env, t, ratio, enabled, comfort, hvac_min, band=band):
+        hp = ratio * cfg.hvac_p_max
+    else:
+        hp = _feasible.project_hvac_ratio(
+            env, t, ratio, enabled, comfort, hvac_min, band=band,
+        ) * cfg.hvac_p_max
     bes = intent["bes_ch"] - intent["bes_dis"]
     bc = max(0.0, bes) * envelope.bes_ch_max
     bd = max(0.0, -bes) * envelope.bes_dis_max
@@ -254,15 +263,24 @@ def _build_candidates(cfg, soc, envlp, budgets, ev_states, must):
     return cand.items
 
 
-def _dispatch_result(env, t, hp, bc, bd, ev_actions, diag, hvac_enabled, comfort_on, hvac_min):
+def _dispatch_result(env, t, hp, bc, bd, ev_actions, diag, hvac_enabled, comfort_on, hvac_min,
+                     *, guard_hvac: bool = True):
+    """收尾协调结果。
+
+    ``guard_hvac=False``：GSAOM HVAC 守卫已启用时，最终物理投影由安全层
+    ``project_hvac`` 统一承担（它接收包络带出的同一物理带并吸收协调器的比例
+    归一），协调器不再重复裁剪；``_dispatch_result`` 只保留非负保护。
+    单独调用协调器或安全层关闭的消融路径仍保持 ``guard_hvac=True``。
+    """
     cfg = env.cfg
     hp = np.maximum(hp, 0.0)
-    hp = (
-        _hvac_res._project_hvac_physical_ratio(
-            env, t, hp / np.maximum(cfg.hvac_p_max, 1e-6), hvac_enabled, comfort_on, hvac_min
+    if guard_hvac:
+        hp = (
+            _feasible.project_hvac_ratio(
+                env, t, hp / np.maximum(cfg.hvac_p_max, 1e-6), hvac_enabled, comfort_on, hvac_min
+            )
+            * cfg.hvac_p_max
         )
-        * cfg.hvac_p_max
-    )
     return hp, float(max(bc, 0.0)), float(max(bd, 0.0)), ev_actions, diag
 
 
@@ -285,8 +303,13 @@ def marginal_algorithm(
     intent=None,
     envelope=None,
     ev_states=None,
+    guard_hvac: bool = True,
 ):
-    """先满足强制充电，再按紧迫度排序分配预算，最后投影到可行域。"""
+    """先满足强制充电，再按紧迫度排序分配预算，最后投影到可行域。
+
+    ``guard_hvac=False`` 表示最终 HVAC 物理投影由安全层接管（见
+    ``_dispatch_result``）；单独调用本函数时默认 ``True``，保持原有有界性。
+    """
     cfg = env.cfg
     hp = np.asarray(hp, dtype=float).copy()
     ev_states = env.ev_ctrl.all_states(env, t) if ev_states is None else ev_states
@@ -334,7 +357,8 @@ def marginal_algorithm(
         group_left=budgets,
         diag=diag,
     )
-    return _dispatch_result(env, t, hp, bc, bd, ev_actions, diag, hvac_enabled, comfort_on, hvac_min)
+    return _dispatch_result(env, t, hp, bc, bd, ev_actions, diag, hvac_enabled, comfort_on, hvac_min,
+                            guard_hvac=guard_hvac)
 
 
 def physical_adapter(
@@ -353,6 +377,7 @@ def physical_adapter(
     mu,
     subsidy,
     ev_states=None,
+    bes_floor: float | None = None,
 ):
     """v7.2 service-first, grid-aware action allocation.
 
@@ -400,7 +425,8 @@ def physical_adapter(
                 excess -= red
             # Use BES as peak support if it can still recover.
             if excess > 1e-6 and cfg.exp_bes_flexible and cfg.bes_peak_support_enabled:
-                floor, _, _ = _bes_res._bes_recoverability_limits(env, t)
+                floor = (float(bes_floor) if bes_floor is not None
+                         else _feasible.bes_recoverable_floor(env, t))
                 margin = float(cfg.bes_peak_support_margin)
                 avail = max(0.0, (env.soc - floor - margin) * cfg.eta_dis / max(cfg.dt, 1e-6))
                 add_bd = min(excess, cfg.bes_p_max - bd, avail)

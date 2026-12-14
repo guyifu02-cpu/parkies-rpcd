@@ -9,7 +9,8 @@
 import numpy as np
 from parkies.core.numeric import vec_str
 from parkies.model.coordination import marginal as _coord
-from parkies.model.resources import ev as _ev, hvac as _hvac, bes as _bes
+from parkies.model.physics import feasible as _feasible
+from parkies.model.resources import ev as _ev, hvac as _hvac
 
 
 
@@ -60,27 +61,30 @@ class UnifiedGSAOM:
     def project_ev(self, t: int, ev_actions: Sequence[float], *, price: float = 0.0, mu: float = 0.5, states=None):
         return project_ev(self.env, t, ev_actions, price=price, mu=mu, states=states)
 
-    def project_bes(self, t: int, charge_kw: float, discharge_kw: float):
-        return project_bes(self.env, t, charge_kw, discharge_kw)
+    def project_bes(self, t: int, charge_kw: float, discharge_kw: float, *, envelope=None):
+        return project_bes(self.env, t, charge_kw, discharge_kw, envelope=envelope)
 
     def project_hvac(self, t: int, hvac_power, *, hvac_enabled: bool = True,
-                     comfort_on: bool = True, hvac_min: float = 0.0):
-        return project_hvac(self.env, 
+                     comfort_on: bool = True, hvac_min: float = 0.0,
+                     hvac_band=None, absorbs_coordinator: bool = False):
+        return project_hvac(self.env,
             t, hvac_power,
             hvac_enabled=hvac_enabled,
             comfort_on=comfort_on,
             hvac_min=hvac_min,
+            hvac_band=hvac_band,
+            absorbs_coordinator=absorbs_coordinator,
         )
 
     def project_carbon(self, t: int, base_load: float, hvac_power, pv: float, wt: float,
                        bes_charge_kw: float, bes_discharge_kw: float, ev_actions,
                        *, bes_required_now: float = 0.0, price: float = 0.0, mu: float = 0.5,
-                       subsidy: float = 0., states=None):
-        return project_carbon(self.env, 
+                       subsidy: float = 0., states=None, envelope=None):
+        return project_carbon(self.env,
             t, base_load, hvac_power, pv, wt, bes_charge_kw, bes_discharge_kw, ev_actions,
             bes_required_now=bes_required_now,
             price=price,
-            mu=mu, subsidy=subsidy, states=states,
+            mu=mu, subsidy=subsidy, states=states, envelope=envelope,
         )
 
     @staticmethod
@@ -95,6 +99,9 @@ class UnifiedGSAOM:
             coord = np.pad(coord, (0, max(0, n - coord.size)))[:n]
             safe = np.pad(safe, (0, max(0, n - safe.size)))[:n]
         delta = safe - coord
+        # 比例归一往返（hp/p_max*p_max）会留下 ~1e-14 的浮点残差；协调器不再
+        # 重复投影后，coord→safe 的残差应报告为 0，而不是把舍入噪声当成修正。
+        delta = np.where(np.abs(delta) < 1e-12, 0.0, delta)
         correction = float(np.sum(np.abs(delta)))
         evr = executed_violation_report or {}
         cvr = coord_violation_report or {}
@@ -169,8 +176,9 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     3. 安全投影与诊断记录
     输出：投影后的 EV 动作
 
-    服务需求与 V2G 余量直接读 EVControlState 的统一边界派生量，不再自行
-    重算离站目标，否则安全层会成为第三条服务规则。
+    服务需求与 V2G 余量直接读 EVControlState 的统一边界派生量，并经
+    ``physics.feasible.ev_power_bounds`` 换算成逐车型功率（与包络同一份
+    换算）。动作已满足边界时保持原值，守卫只在实际越界时裁剪。
     """
     cfg = env.cfg
     n = int(getattr(env.ev, "n_types", 0))
@@ -206,6 +214,8 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
     except Exception:
         _record_guard_failure(env, "ev_states")
         raise
+    # 统一 E_low 边界 → 逐车型功率上限（与包络同一份换算）。
+    charge_kw, v2g_kw = _feasible.ev_power_bounds(states, eta_dis, dt)
     for i in range(n):
         try:
             st = states[i]
@@ -214,24 +224,29 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
                 continue
             dep_by[i] = t + st.connected_slots - 1
             p_ch, p_dis = st.p_ch, st.p_dis
-            required_kw = float(st.urgent_kw)
+            required_kw = float(charge_kw[i])
             req_kw_by[i] = required_kw
             a0 = float(actions[i])
             if required_kw > eps_kw:
                 # 当前动作必须是充电：截止缺口下 V2G 意图直接翻转为充电。
                 old_ch = max(a0, 0.0) * p_ch
                 old_dis = max(-a0, 0.0) * p_dis
-                new_ch = max(old_ch, required_kw)
-                actions[i] = float(np.clip(new_ch / max(p_ch, 1e-9), 0.0, 1.0))
-                diag["EVGuardChargeAddKW"] += max(0.0, new_ch - old_ch)
-                diag["EVGuardDischargeTrimKW"] += old_dis
+                if old_ch < required_kw:
+                    new_ch = required_kw
+                    actions[i] = float(np.clip(new_ch / max(p_ch, 1e-9), 0.0, 1.0))
+                    diag["EVGuardChargeAddKW"] += max(0.0, new_ch - old_ch)
+                    diag["EVGuardDischargeTrimKW"] += old_dis
+                elif not (0.0 <= a0 <= 1.0):
+                    # 动作已满足强制充电；仅在越出 [-1,1] 时沿用旧限幅。
+                    actions[i] = float(np.clip(old_ch / max(p_ch, 1e-9), 0.0, 1.0))
+                # 已在 [0,1] 且满足缺口：守卫恒等，保持原动作、不引入舍入。
                 trig_by[i] = 1.0
                 continue
 
             # 无当前强制充电时，V2G 不得超过统一边界给出的可放余量。
             margin_by[i] = float(st.v2g_margin)
             if a0 < 0.0:
-                max_dis_kw = max(0.0, float(st.v2g_margin)) * eta_dis / max(dt, 1e-9)
+                max_dis_kw = float(v2g_kw[i])
                 max_dis_norm = float(np.clip(max_dis_kw / max(p_dis, 1e-9), 0.0, 1.0))
                 if abs(a0) > max_dis_norm:
                     old_dis = abs(a0) * p_dis
@@ -262,7 +277,7 @@ def project_ev(env, t: int, ev_actions: list[float], price: float = 0.0, mu: flo
 # 安全投影：BES / HVAC / 碳预算（原 env.ParkIESEnv.project_*，已并入安全层）
 # ======================================================================
 
-def project_bes(env, t: int, bc: float, bd: float):
+def project_bes(env, t: int, bc: float, bd: float, *, envelope=None):
     """BES 动作投影（SOC/功率限幅 + 可恢复性）。
 
     输入：BES 预算动作
@@ -271,6 +286,10 @@ def project_bes(env, t: int, bc: float, bd: float):
     3. 诊断记录
     输出：投影后的 BES 功率
 
+    终端可恢复带由 ``physics.feasible`` 计算；包络已带出同裕度（默认两者
+    均为 0，即 ``bes_recoverability_margin == gsaom_bes_guard_margin_kwh``）
+    的终端带时直接复用，否则按安全层裕度独立计算。该守卫的**上界裁剪**
+    （终端可恢复上界 + 充放互斥）与包络的下界/功率限制不是同一约束，保留。
     """
     cfg = env.cfg
     diag = {
@@ -305,8 +324,21 @@ def project_bes(env, t: int, bc: float, bd: float):
     eta_dis = max(float(cfg.eta_dis), 1e-9)
     pmax = max(float(cfg.bes_p_max), 0.0)
     soc0 = float(getattr(env, "soc", 0.0))
-    low, high, future_charge, future_discharge = _bes.recovery_band(
-        cfg, t, cfg.gsaom_bes_guard_margin_kwh)
+    guard_margin = float(cfg.gsaom_bes_guard_margin_kwh)
+    reusable = (
+        envelope is not None
+        and getattr(envelope, "bes_low", None) is not None
+        and getattr(envelope, "bes_band_margin", None) is not None
+        and float(envelope.bes_band_margin) == guard_margin
+    )
+    if reusable:
+        # 包络已按同一裕度算过终端带，直接复用（默认配置下即如此）。
+        low = envelope.bes_low
+        high = envelope.bes_high
+        future_charge = envelope.bes_future_charge
+        future_discharge = envelope.bes_future_discharge
+    else:
+        low, high, future_charge, future_discharge = _feasible.bes_guard_band(env, int(t))
     soc_after0 = soc0 + eta_ch * bc0 * dt - bd0 * dt / eta_dis
     bc1, bd1 = bc0, bd0
     diag.update({
@@ -383,42 +415,85 @@ def project_bes(env, t: int, bc: float, bd: float):
 
 
 def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
-                 comfort_on: bool = True, hvac_min: float = 0.0):
-    """Phase2C GSAOM HVAC comfort/recoverability final guard.
+                 comfort_on: bool = True, hvac_min: float = 0.0,
+                 hvac_band=None, absorbs_coordinator: bool = False):
+    """GSAOM HVAC 最终守卫（物理舒适带 + 内部 ESOC 带）。
 
-    It re-projects coordinated HVAC power onto the physical comfort-feasible
-    set and, optionally, the interior ESOC band.  This does not add a new
-    HVAC policy; it makes the already-existing HVAC comfort projection a
-    logged final GSAOM component.
+    物理边界只有一份：包络把 ``[lo, hi]`` 物理比例带随 ``GESEnvelope`` 带出，
+    本函数用同一份带做投影判定；``hvac_band`` 未提供时（独立调用）才重新
+    计算物理带。
 
+    ``absorbs_coordinator=True`` 表示协调器已把最终物理投影交给安全层
+    （``_dispatch_result(guard_hvac=False)``）：本函数先完成协调器的比例归一
+    与投影，再施加内部 ESOC 守卫。两条路径都用 ``physics.feasible`` 的恒等
+    判定跳过已经落在可行像内的重复裁剪——执行功率与旧实现逐位一致，但不再
+    重算热平衡、舒适带，也不再把同一物理带投影两遍。
     """
     cfg = env.cfg
-    hp0 = np.asarray(hp, dtype=float).copy()
+    raw = np.asarray(hp, dtype=float).copy()
     diag = {
         "GSAOMHVACGuardActive": 0,
         "GSAOMHVACGuardTriggered": 0,
         "HVACGuardCorrectionKW": 0.0,
-        "HVACGuardPowerBeforeKW": float(np.sum(hp0)),
-        "HVACGuardPowerAfterKW": float(np.sum(hp0)),
+        "HVACGuardPowerBeforeKW": float(np.sum(raw)),
+        "HVACGuardPowerAfterKW": float(np.sum(raw)),
         "HVACGuardESOCMin": 0.0,
         "HVACGuardESOCMax": 0.0,
         "HVACGuardESOCMean": 0.0,
     }
     active = env._gsaom_is_active() and bool(cfg.gsaom_hvac_guard_enabled)
     if not active:
-        return hp0, diag
+        return raw, diag
+    n_b = int(cfg.n_buildings)
     pmax = np.maximum(np.asarray(cfg.hvac_p_max, dtype=float), 1e-6)
-    hr = hp0 / pmax
-    hr1 = _hvac._project_hvac_physical_ratio(env, int(t), hr, bool(hvac_enabled), bool(comfort_on), float(hvac_min))
-    hp1 = hr1 * pmax
+    band = hvac_band
+    if bool(hvac_enabled) and band is None:
+        band = _feasible.hvac_ratio_band(env, int(t), bool(comfort_on))
+    if absorbs_coordinator:
+        # 协调器不再裁剪：这里补上协调器的比例归一 + 唯一一次物理投影。
+        if not bool(hvac_enabled):
+            hp0 = np.zeros(n_b, dtype=float)
+        else:
+            hr0 = np.maximum(raw, 0.0) / pmax
+            if _feasible.hvac_projection_is_identity(
+                    env, int(t), hr0, True, bool(comfort_on), float(hvac_min), band=band):
+                hr_c = hr0
+            else:
+                hr_c = _feasible.project_hvac_ratio(
+                    env, int(t), hr0, True, bool(comfort_on), float(hvac_min), band=band)
+            hp0 = hr_c * pmax
+    else:
+        hp0 = raw
+    # 旧安全层的物理投影：输入已在可行像内时投影恒等，直接跳过数值裁剪。
+    if not bool(hvac_enabled):
+        hr1 = np.zeros(n_b, dtype=float)
+        hp1 = hr1 * pmax
+    else:
+        hr = hp0 / pmax
+        if _feasible.hvac_projection_is_identity(
+                env, int(t), hr, True, bool(comfort_on), float(hvac_min), band=band):
+            hr1 = hr
+        else:
+            hr1 = _feasible.project_hvac_ratio(
+                env, int(t), hr, True, bool(comfort_on), float(hvac_min), band=band)
+        hp1 = hr1 * pmax
+    diag["HVACGuardPowerBeforeKW"] = float(np.sum(hp0))
     # Optional interior ESOC guard, mirroring the earlier HVAC interior guard
     # but applied after GES coordination as the final HVAC GSAOM step.
     if bool(cfg.gsaom_hvac_guard_use_interior) and bool(hvac_enabled) and bool(comfort_on):
         try:
-            hr1, esoc_b = _hvac.interior_ratio(
+            hr2, esoc_b = _hvac.interior_ratio(
                 env, t, hr1, hvac_min, cfg.gsaom_hvac_guard_interior_gain, clip_esoc=True)
-            hr1 = _hvac._project_hvac_physical_ratio(env, int(t), hr1, bool(hvac_enabled), bool(comfort_on), float(hvac_min))
-            hp1 = hr1 * pmax
+            if not np.array_equal(hr2, hr1):
+                # 只有内部带真的改变了比例才需要再次投影；否则旧实现也是恒等。
+                if _feasible.hvac_projection_is_identity(
+                        env, int(t), hr2, True, bool(comfort_on), float(hvac_min), band=band):
+                    hr1 = hr2
+                    hp1 = hr1 * pmax
+                else:
+                    hr1 = _feasible.project_hvac_ratio(
+                        env, int(t), hr2, True, bool(comfort_on), float(hvac_min), band=band)
+                    hp1 = hr1 * pmax
             diag["HVACGuardESOCMin"] = float(np.min(esoc_b)) if len(esoc_b) else 0.0
             diag["HVACGuardESOCMax"] = float(np.max(esoc_b)) if len(esoc_b) else 0.0
             diag["HVACGuardESOCMean"] = float(np.mean(esoc_b)) if len(esoc_b) else 0.0
@@ -435,7 +510,8 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
 
 def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
                                 bc: float, bd: float, ev_actions: list[float],
-                                bes_required_now: float, price: float, mu: float, subsidy: float = 0., states=None):
+                                bes_required_now: float, price: float, mu: float, subsidy: float = 0., states=None,
+                                envelope=None):
     """GSAOM.project_carbon: carbon remaining-budget projection.
 
     The existing marginal coordinator remains the economic allocator. This
@@ -444,6 +520,9 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
     allowance. It preserves EV next-departure required charge and BES
     terminal-recovery charge.
 
+    该守卫依赖 ``cum_emission`` 的跨时段累计预算，不属于包络的单步可行域，
+    因此不能并入包络；EV 必需充电量复用包络的 ``ev_must_ch_by_type``，BES
+    必需充电量沿用上一步守卫导出的 ``bes_required_now``。
     """
     cfg = env.cfg
     diag = {
@@ -506,7 +585,15 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
 
     # 1) Trim nonurgent EV flexible charging first.
     try:
-        must = _ev._ev_must_charge_power_by_type(env, t, states) if bool(cfg.ev_service_flex_split) else np.zeros(len(ev_actions))
+        must_env = getattr(envelope, "ev_must_ch_by_type", None) if envelope is not None else None
+        if bool(cfg.ev_service_flex_split):
+            if must_env is not None and len(must_env) == len(ev_actions):
+                # 包络已由同一批 EVControlState 算出强制充电量（= urgent_kw），复用。
+                must = np.asarray(must_env, dtype=float).copy()
+            else:
+                must = _ev._ev_must_charge_power_by_type(env, t, states)
+        else:
+            must = np.zeros(len(ev_actions))
         if len(must) < len(ev_actions):
             must = np.resize(np.asarray(must, dtype=float), len(ev_actions))
         # EV GSAOM may have raised the true departure-consistent required

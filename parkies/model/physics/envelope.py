@@ -11,7 +11,8 @@ from typing import Any
 import numpy as np
 
 from parkies.core.diagnostics import note_failure
-from parkies.model.resources import bes as _bes, ev as _ev
+from parkies.model.physics import feasible as _feasible
+from parkies.model.resources import ev as _ev
 from parkies.model.resources import hvac as _hvac
 
 
@@ -30,6 +31,18 @@ class GESEnvelope:
     bes_dis_max: float
     bes_carbon_value: float
 
+    # 统一可行域快照：协调器与安全层复用同一份物理带，不再各自重算。
+    # hvac_ratio_lo/hi 为 [lo, hi] 物理比例带（关闭/异常时为空数组）；
+    # bes_* 为终端可恢复带（裕度 = bes_recoverability_margin），仅当
+    # bes_band_margin == gsaom_bes_guard_margin_kwh 时安全层可直接复用。
+    hvac_ratio_lo: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
+    hvac_ratio_hi: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
+    bes_low: float | None = None
+    bes_high: float | None = None
+    bes_future_charge: float | None = None
+    bes_future_discharge: float | None = None
+    bes_band_margin: float | None = None
+
     # EV mobile storage envelope; empty arrays when EV is disabled.
     ev_must_ch_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
     ev_flex_ch_max_by_type: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=float))
@@ -45,6 +58,13 @@ class GESEnvelope:
     ev_laxity_mean: float = 0.0
     ev_carbon_value_mean: float = 0.0
     ev_flexibility_mean: float = 0.0
+
+    @property
+    def hvac_band(self):
+        """物理比例带 `(lo, hi)`；HVAC 关闭或包络计算降级时为 ``None``。"""
+        if self.hvac_ratio_lo.size and self.hvac_ratio_lo.size == self.hvac_ratio_hi.size:
+            return self.hvac_ratio_lo, self.hvac_ratio_hi
+        return None
 
 
 class GeneralizedStorageEnvelope:
@@ -73,6 +93,8 @@ class GeneralizedStorageEnvelope:
         cap = np.ones(n, dtype=float)
         drive = env.ev_drive_by_type[:, t]
         ren_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
+        # 统一 E_low 边界 → 逐车型强制充电功率 / V2G 可放功率（与安全层同一份换算）。
+        must_kw, v2g_kw = _feasible.ev_power_bounds(states, env.ev.eta_dis, cfg.dt)
 
         for i, st in enumerate(states):
             cap[i] = max(float(st.cap), 1.0)
@@ -89,9 +111,9 @@ class GeneralizedStorageEnvelope:
             if not st.available:
                 continue
             ch_limit, dis_limit = env.ev.power_limits(i, st.soc, drive[i], cfg.dt)
-            must[i] = min(st.urgent_kw, ch_limit)
+            must[i] = min(must_kw[i], ch_limit)
             flex_ch[i] = ch_limit - must[i]
-            dis[i] = min(dis_limit, st.v2g_margin * env.ev.eta_dis / cfg.dt)
+            dis[i] = min(dis_limit, v2g_kw[i])
             if hasattr(env.ev_ctrl, "bidirectional_potential_state"):
                 potential[i] = env.ev_ctrl.bidirectional_potential_state(st, ren_score, cvalue[i])
             else:
@@ -123,6 +145,9 @@ class GeneralizedStorageEnvelope:
                 hvac_min: float = 0.0, *, ev_states=None) -> GESEnvelope:
         """计算广义储能可行域：HVAC 虚拟储能、BES、EV 的充放电上限与软约束压力。
 
+        可行域由 ``physics.feasible`` 统一计算；HVAC 物理比例带与 BES 终端带
+        随返回值带出（``GESEnvelope.hvac_band`` / ``bes_low`` 等），协调器与
+        安全层复用同一份结果，不再各自重算热平衡、舒适带或 SOC 带。
         """
         # ---- 1. 输入归一化 ----
         cfg = env.cfg
@@ -136,13 +161,17 @@ class GeneralizedStorageEnvelope:
 
         # HVAC physical envelope around the neutral comfort baseline.
         # ---- 2. HVAC 虚拟储能包络 ----
+        hvac_band = None
         if hvac_enabled:
             try:
                 tmin, tmax = env.ges.comfort_bounds(env, t)
                 esoc_b = env.ges.hvac_esoc(env.temp, tmin, tmax)
                 esoc_c = env.ges.cluster_mean(env, esoc_b)
                 target_c = env.ges.hvac_esoc_targets(env, t)
-                hr_lo, hr_hi = _hvac.ratio_limits(env, t, hvac_enabled, comfort_on, hvac_min)
+                # 统一可行域：充/放上限直接取物理投影的像（[clip(hmin,lo,hi), clip(1,lo,hi)]），
+                # 并把原始物理带 [lo,hi] 随包络带出，供协调器/安全层复用。
+                hr_lo, hr_hi, hvac_band = _feasible.hvac_ratio_limits(
+                    env, t, hvac_enabled, comfort_on, hvac_min)
                 p_lo = hr_lo * pmax
                 p_hi = hr_hi * pmax
                 hp_clip = np.clip(hp, p_lo, p_hi)
@@ -168,8 +197,15 @@ class GeneralizedStorageEnvelope:
                                               max(float(cfg.eta_ch) * float(cfg.dt), 1e-6), 0.0))
         bes_dis_phys = min(float(cfg.bes_p_max), max((float(env.soc) - float(cfg.bes_soc_min)) *
                                                      float(cfg.eta_dis) / max(float(cfg.dt), 1e-6), 0.0))
+        bes_low = bes_high = bes_future_charge = bes_future_discharge = None
+        bes_band_margin = None
         if cfg.bes_recoverability_guard:
-            floor, _, _ = _bes._bes_recoverability_limits(env, t)
+            # 终端可恢复带只在此计算一次；安全层在裕度参数相同时直接复用。
+            band_low, band_high, band_fch, band_fdis = _feasible.bes_recoverable_band(env, t)
+            bes_low, bes_high = float(band_low), float(band_high)
+            bes_future_charge, bes_future_discharge = float(band_fch), float(band_fdis)
+            bes_band_margin = float(cfg.bes_recoverability_margin)
+            floor = float(band_low)
             reserve = cfg.bes_peak_support_margin * cfg.ges_bes_recover_margin_frac
             bes_dis_rec = max(0., (env.soc - floor - reserve) * cfg.eta_dis / cfg.dt)
             bes_dis = min(bes_dis_phys, bes_dis_rec)
@@ -204,6 +240,13 @@ class GeneralizedStorageEnvelope:
             bes_ch_max=bes_ch_pos,
             bes_dis_max=bes_dis_pos,
             bes_carbon_value=float(bes_carbon_value),
+            hvac_ratio_lo=hvac_band[0] if hvac_band is not None else np.zeros(0, dtype=float),
+            hvac_ratio_hi=hvac_band[1] if hvac_band is not None else np.zeros(0, dtype=float),
+            bes_low=bes_low,
+            bes_high=bes_high,
+            bes_future_charge=bes_future_charge,
+            bes_future_discharge=bes_future_discharge,
+            bes_band_margin=bes_band_margin,
             **ev,
         )
 
