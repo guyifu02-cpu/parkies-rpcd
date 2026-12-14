@@ -40,7 +40,9 @@ SCAN_TARGETS = (
 
 # 允许使用的模型变体显式登记，避免新增测试无意解冻物理常量。
 VARIANT_KEYS = {"dt", "hvac_schedule", "gsaom_hvac_guard_enabled",
-                "rpcd_carbon_queue_warm_start", "thermal_chi"}
+                "rpcd_carbon_queue_warm_start", "thermal_chi",
+                # 残差强化学习的开关与尺度：实验需要能单独消融。
+                "residual_rl", "residual_scale"}
 
 
 # 原先由重复默认赋值隐式放开的实验旋钮，删除重复项后仍允许显式覆盖。

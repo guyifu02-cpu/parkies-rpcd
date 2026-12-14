@@ -39,6 +39,7 @@ FAMILIES: Dict[str, List[str]] = {
     '场景与时序': [
         'aggregate_resource_action', 'base_load_scale', 'dt', 'horizon',
         'hot_day_delta', 'n_buildings', 'n_clusters', 'scenario_name',
+        'residual_rl', 'residual_scale',
     ],
     '派生量': [
         'action_dim', 'state_dim',

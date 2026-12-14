@@ -24,6 +24,8 @@ class ExperimentConfig:
     dt: float = 1.0
     scenario_name: str = "normal"
     aggregate_resource_action: bool = True
+    residual_rl: bool = True
+    residual_scale: float = 0.5
     baseline_basic_state: bool = False
     baseline_strict_physical_only: bool = False
     baseline_disable_comfort_projection: bool = False

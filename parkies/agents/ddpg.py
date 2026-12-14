@@ -36,6 +36,9 @@ class DDPGConfig:
     device: str = "cpu"
 
     aggregate_budgets: bool = False
+    residual_rl: bool = False
+    ref_gain: float = 1.0
+    ref_dim: int = 0
     safe_bc_enabled: bool = False
     safe_bc_lambda: float = 0.08
     safe_bc_start_ep: int = 20
@@ -54,8 +57,13 @@ class DDPGConfig:
             noise_std_min=float(getattr(cfg, "exp_noise_std_min", cls.noise_std_min)) if safe_bc else 0.035,
             noise_decay=float(getattr(cfg, "exp_noise_decay", 0.995)) if safe_bc else 0.995,
         )
-        acfg.aggregate_budgets = safe_bc and cfg.aggregate_resource_action
+        # 聚合预算动作空间：所提方法用广义储能聚合接口，基线走直接物理动作。
+        acfg.aggregate_budgets = safe_bc and bool(cfg.aggregate_resource_action)
         acfg.safe_bc_enabled = acfg.aggregate_budgets and bool(getattr(cfg, "safe_bc_enabled", True))
+        # 残差强化学习：策略输出的是对规则参考净量的修正量。
+        acfg.residual_rl = bool(cfg.residual_rl) and acfg.aggregate_budgets
+        acfg.ref_gain = float(cfg.residual_scale)
+        acfg.ref_dim = (3 if cfg.ev_enabled else 2) if acfg.residual_rl else 0
         acfg.safe_bc_lambda = float(getattr(cfg, "safe_bc_lambda", acfg.safe_bc_lambda))
         acfg.safe_bc_start_ep = int(getattr(cfg, "safe_bc_start_ep", acfg.safe_bc_start_ep))
         acfg.safe_bc_warmup_steps = round(getattr(cfg, "safe_bc_warmup_steps", acfg.safe_bc_warmup_steps) / cfg.dt)

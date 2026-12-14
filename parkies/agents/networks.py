@@ -7,16 +7,32 @@ import torch.nn as nn
 
 
 class Actor(nn.Module):
-    def __init__(self, sd, ad, h):
+    """策略网络。
+
+    ref_dim > 0 时启用**残差强化学习**：观测末尾 ref_dim 个分量是参考净量
+    （规则基线给出的有符号量），网络输出的是对它的修正量，
+    组合只在这一处发生，因此 act、critic 目标与 actor 损失用的是同一个动作。
+    """
+
+    def __init__(self, sd, ad, h, ref_dim=0, residual_scale=1.0):
         super().__init__()
+        self.ref_dim = int(ref_dim)
+        self.residual_scale = float(residual_scale)
         self.net = nn.Sequential(
             nn.Linear(sd, h), nn.LayerNorm(h), nn.ReLU(),
             nn.Linear(h, h), nn.LayerNorm(h), nn.ReLU(),
             nn.Linear(h, ad), nn.Tanh(),
         )
 
+    def _combine(self, x, out):
+        """把网络输出当作对参考净量的修正量。"""
+        if not self.ref_dim:
+            return out
+        ref = x[..., -self.ref_dim:]
+        return torch.clamp(ref + self.residual_scale * out, -1.0, 1.0)
+
     def forward(self, x):
-        return self.net(x)
+        return self._combine(x, self.net(x))
 
 
 class BudgetActor(Actor):
@@ -32,10 +48,10 @@ class BudgetActor(Actor):
     车队层面不能再同时给出充电与反送请求。
     """
 
-    def __init__(self, sd, ad, h):
+    def __init__(self, sd, ad, h, ref_dim=0, residual_scale=1.0):
         if ad not in (4, 6):
             raise ValueError("Aggregate budgets require 4 or 6 physical channels")
-        super().__init__(sd, ad // 2, h)
+        super().__init__(sd, ad // 2, h, ref_dim=ref_dim, residual_scale=residual_scale)
 
     @staticmethod
     def decode(latent):
@@ -44,7 +60,7 @@ class BudgetActor(Actor):
         return pairs.flatten(-2)
 
     def forward(self, x):
-        return self.decode(self.net(x))
+        return self.decode(self._combine(x, self.net(x)))
 
 
 class Critic(nn.Module):

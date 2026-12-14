@@ -10,6 +10,7 @@ from parkies.model.physics.envelope import GeneralizedStorageEnvelope
 from parkies.model.physics.carbon import CarbonLedger
 from parkies.model.constraints.safety import UnifiedGSAOM
 from parkies.model.constraints.queues import QUEUE_OBS_NORM as _QN, LyapunovQueues
+from parkies.model.reference import reference_net
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
 from parkies.core.numeric import vec_str
@@ -273,7 +274,7 @@ class ParkIESEnv:
 
         """
         t = min(self.t, self.cfg.horizon-1); d = self.data; cfg = self.cfg
-        # ---- 1. 舒适队列状态 ----
+        # ---- 1. 观测口径：物理状态 + 跨时段累积队列 ----
         if ((not bool(cfg.lyapunov_enabled))
                 and bool(cfg.baseline_basic_state)):
             return self._baseline_basic_state()
@@ -318,7 +319,10 @@ class ParkIESEnv:
         # ---- 4. BES / EV SOC 状态 ----
         arr += [(self.soc-cfg.bes_soc_ref)/max(cfg.soc_scale,1)]
         arr += [s/max(self.ev.types[i][1]*self.ev.types[i][2],1) for i,s in enumerate(self.soc_ev)]
-        arr += list(np.clip(self.queues.comfort / _QN["comfort"], 0, 5)) + [min(self.queues.grid / _QN["grid"], 5)]
+        # 队列分量只保留跨时段累积约束：电网压力、BES 恢复债务、EV 截止服务、
+        # EV 服务欠额、碳预算。舒适队列已删除（舒适带由 GSAOM 每步投影保证），
+        # 其积压不再进入观测。
+        arr += [min(self.queues.grid / _QN["grid"], 5)]
         arr += [min(self.queues.bes / _QN["bes"], 5)]
         # EV 状态以截止压力为主；q_ev_demand 仅作诊断/惩罚项。
         deadline = [min(q / _QN["ev_deadline"], 5) for q in self.queues.ev_deadline]
@@ -334,6 +338,11 @@ class ParkIESEnv:
         arr += [0. if cfg.omit_signal == "C" else min(self.queues.carbon / _QN["carbon_queue"], 5),
                 min(self.queues.peak / _QN["peak"], 5), min(self.queues.subsidy / _QN["subsidy"], 5)]
         arr += [0. if cfg.omit_signal == "C" else max(0,(0.4*cfg.n_buildings-self.cum_emission)/(1+0.4*cfg.n_buildings))]
+        # 残差强化学习：参考净量放在观测末尾。策略网络输出的是对它的修正量，
+        # 组合只发生在 actor 模块内部，所以 act、critic 目标与 actor 损失
+        # 用的是同一个动作，不会出现"学的是原动作、执行的是修正动作"的错配。
+        if bool(cfg.residual_rl) and bool(cfg.aggregate_resource_action):
+            arr += list(reference_net(self))
         return np.array(arr, dtype=np.float32)
 
     @staticmethod

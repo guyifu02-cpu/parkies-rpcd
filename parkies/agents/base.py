@@ -191,8 +191,10 @@ class DeterministicAgent(AgentBase):
 
     def __init__(self, state_dim, action_dim, cfg, actor_type=Actor):
         super().__init__(action_dim, cfg)
-        self.actor = actor_type(state_dim, action_dim, cfg.hidden).to(self.device)
-        self.actor_target = actor_type(state_dim, action_dim, cfg.hidden).to(self.device)
+        ref_dim = int(getattr(cfg, "ref_dim", 0))
+        ref_gain = float(getattr(cfg, "ref_gain", 1.0))
+        self.actor = actor_type(state_dim, action_dim, cfg.hidden, ref_dim, ref_gain).to(self.device)
+        self.actor_target = actor_type(state_dim, action_dim, cfg.hidden, ref_dim, ref_gain).to(self.device)
         self.actor_target.load_state_dict(self.actor.state_dict())
         self.opt_a = torch.optim.Adam(self.actor.parameters(), lr=cfg.actor_lr)
         self.noise_std = cfg.noise_std_init
