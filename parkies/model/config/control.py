@@ -35,7 +35,6 @@ class LyapunovConfig:
     drift_scale: float = 2.0
     carbon_queue_budget_mode: str = "remaining"
     carbon_queue_decay: float = 1.0
-    ev_queue_arrival_base: float = 0.0
     ev_deadline_queue_eps: float = 0.002
     ev_deadline_queue_gain: float = 100.0
     ev_deadline_queue_decay: float = 0.65

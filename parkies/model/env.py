@@ -138,33 +138,17 @@ class ParkIESEnv:
         self.prev_grid_buy = 0.0
         self.cum_emission = 0.0
         self.cum_carbon_quota = 0.0
-        self.cum_ev_dis = 0.0
-        self.cum_ev_ch = 0.0
         # ---- 2. 虚拟队列复位（实现在 queues.py）----
         self.queues.reset(
             n_clusters=cfg.n_clusters if self.use_clusters else cfg.n_buildings,
             n_ev_types=self.ev.n_types)
         self.prev_action = np.zeros(cfg.action_dim, dtype=float)
-        # EV green bank for carbon credit tracking
-        self.ev_green_bank = [0.0]*self.ev.n_types
         # BES tracking
         self.bes_soc_init = cfg.bes_soc_init
         self.bes_mu_bank = float(cfg.storage_carbon_init)
         self.ev_mu_bank = [float(cfg.storage_carbon_init) for _ in range(self.ev.n_types)]
-        self.hvac_virtual_charge_cum = 0.0
-        self.hvac_virtual_discharge_cum = 0.0
-        self.hvac_carbon_shift_cum = 0.0
         self.bes_avoided_emission_cum = 0.0
-        self.ev_avoided_emission_cum = 0.0
-        self.ev_low_carbon_charge_cum = 0.0
-        self.ev_charge_energy_cum_for_ratio = 0.0
-        self.ev_high_carbon_discharge_cum = 0.0
-        self.ev_discharge_energy_cum_for_ratio = 0.0
-        self.bes_soc_min_reached = cfg.bes_soc_init
-        self.bes_soc_end = cfg.bes_soc_init
         # EV tracking
-        self.ev_soc_end = list(self.ev.soc_init)
-        self.ev_soc_min_reached = list(self.ev.soc_init)
         self.ev_departure_gap = 0.0
         self.ev_departure_events = 0
         # EV audit diagnostics: keep per-type departure service gaps

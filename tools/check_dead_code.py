@@ -9,10 +9,15 @@
 判定规则
 --------
 1. 收集全仓库所有 def / class 的名字。
-2. 收集所有引用：ast.Name（直接调用）与 ast.Attribute（obj.method()）。
+2. 收集所有引用：ast.Name（直接调用）、ast.Attribute（obj.method()），
+   以及 ast.alias（`from x import y` / `from x import y as z` 里的 y）。
+   导入名也是一次真实引用：不收集会把「被别名导入后仍在用」的活函数误判成死代码。
 3. 名字只出现在字符串字面量里、不出现在引用里的，单独列为「疑似动态分发」，
    需要人工确认（例如 _MOD 注册表、getattr 分发、图表注册表）。
-4. 跳过 dunder 方法、main、被装饰器修饰的定义（装饰器可能完成注册）。
+4. 跳过 dunder 方法、main、以及**被注册型装饰器**修饰的定义
+   （装饰器可能完成注册，如 @as_cases / @register / @pytest.mark.parametrize）。
+   透明型装饰器（@staticmethod / @classmethod / @property 等）不做豁免，
+   其定义照常参与死代码判定。
 
 注意：这是静态近似。真正的动态分发（getattr 拼名字）仍可能漏判，
 删除前必须跑 tests 与 tools/regression.py。
@@ -28,6 +33,41 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 _TERMINATORS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+
+#: 注册型装饰器：装饰器本身把被装饰者登记进注册表/派发表，被装饰者因此
+#: 不需要按名字被引用，不能据此判死。名字取装饰器表达式的最后一段
+#: （pytest.mark.parametrize -> parametrize，as_cases -> as_cases）。
+REGISTRATION_DECORATORS = frozenset({
+    "as_cases",      # specs 的用例登记（parkies/framework/cases.py）
+    "register",      # 算法登记（parkies/agents/registry.py）
+    "parametrize",   # pytest.mark.parametrize
+    "fixture",       # pytest.fixture
+})
+
+
+def _decorator_paths(node) -> list[str]:
+    """返回定义上的装饰器表达式路径（去掉调用参数）。"""
+    out = []
+    for dec in node.decorator_list:
+        expr = dec.func if isinstance(dec, ast.Call) else dec
+        parts = []
+        cur = expr
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+        if parts:
+            out.append(".".join(reversed(parts)))
+    return out
+
+
+def _is_registered(node) -> bool:
+    """定义是否由装饰器完成注册（是则不参与死代码判定）。"""
+    for path in _decorator_paths(node):
+        if path.rsplit(".", 1)[-1] in REGISTRATION_DECORATORS:
+            return True
+    return False
 
 
 def _py_files() -> list[Path]:
@@ -53,7 +93,7 @@ def _collect(path: Path):
                 continue  # pytest 按约定发现测试，无需显式调用
             if name == "main":
                 continue
-            if node.decorator_list:
+            if node.decorator_list and _is_registered(node):
                 continue
             defs.append((name, node.lineno, type(node).__name__))
 
@@ -64,6 +104,12 @@ def _collect(path: Path):
             refs.add(node.id)
         elif isinstance(node, ast.Attribute):
             refs.add(node.attr)
+        elif isinstance(node, ast.alias):
+            # 导入名落在 ast.alias 上而不是 ast.Name 上：
+            # `from parkies.core.numeric import first_num as _num` 是一次
+            # 对 first_num 的真实引用，必须计入，否则活函数会被误报成死代码。
+            if node.name and node.name != "*":
+                refs.add(node.name.split(".")[0])
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             strs.update(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", node.value))
 

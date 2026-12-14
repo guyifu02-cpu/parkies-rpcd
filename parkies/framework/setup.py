@@ -43,7 +43,7 @@ _LABELS = frozenset({
     "sensitivity_parameter", "sensitivity_factor",
 })
 _MODEL_OPTIONS = frozenset({
-    "carbon_hourly_quota", "carbon_price_high", "carbon_price_low",
+    "carbon_price_high", "carbon_price_low",
     "ev_teacher_v2g_margin",
     "ev_v2g_recover_margin_effective",
     "wt_cut_in", "wt_cut_out", "wt_rated_wind",

@@ -183,7 +183,12 @@ def direct_budgets(env, t, hp, envelope, intent, *, enabled, comfort, hvac_min, 
     return hp, bc, bd, actions
 
 
-def _initial_diagnostics(envlp, intent):
+def _initial_diagnostics():
+    """协调器诊断初值：只保留下游真正读取的键。
+
+    旧版还写入 12 个 ``ges_*`` 包络快照与 2 个 ``EV_Action*Intent``，它们只写
+    不读（step_info 不导出、测试/工具不读取），随第六轮清理删除。
+    """
     return {
         "coord_trim_kw": 0.0,
         "coord_hvac_release_kw": 0.0,
@@ -192,25 +197,11 @@ def _initial_diagnostics(envlp, intent):
         "coord_ev_v2g_kw": 0.0,
         "coord_ev_charge_kw": 0.0,
         "coord_queue_release_kw": 0.0,
-        "ges_hvac_ch_max": float(np.sum(envlp.hvac_ch_max_by_building)),
-        "ges_hvac_dis_max": float(np.sum(envlp.hvac_dis_max_by_building)),
-        "ges_bes_ch_max": float(envlp.bes_ch_max),
-        "ges_bes_dis_max": float(envlp.bes_dis_max),
-        "ges_bes_carbon_value": float(envlp.bes_carbon_value),
-        "ges_ev_must_ch": float(envlp.ev_must_ch_total),
-        "ges_ev_flex_ch_max": float(envlp.ev_flex_ch_max),
-        "ges_ev_dis_max": float(envlp.ev_dis_max),
-        "ges_ev_soft_pressure": float(getattr(envlp, "ev_soft_pressure_mean", 0.0)),
-        "ges_ev_soft_pressure_max": float(getattr(envlp, "ev_soft_pressure_max", 0.0)),
-        "ges_ev_carbon_value": float(envlp.ev_carbon_value_mean),
-        "ges_ev_flexibility": float(envlp.ev_flexibility_mean),
         "mv_candidate_count": 0,
         "mv_charge_kw": 0.0,
         "mv_discharge_kw": 0.0,
         "EV_FlexBudgetUsed": 0.0,
         "EV_V2GBudgetUsed": 0.0,
-        "EV_ActionFlexIntent": float(intent.get("ev_flex", 0.0)),
-        "EV_ActionV2GIntent": float(intent.get("ev_v2g", 0.0)),
     }
 
 
@@ -324,7 +315,7 @@ def marginal_algorithm(
             ev_states=ev_states,
         )
     )
-    diag = _initial_diagnostics(envlp, intent)
+    diag = _initial_diagnostics()
     # 分配只需要净负荷物理平衡（已含强制充电量）；R/P/C/D 与队列影子价不参与协调。
     p_net0 = float(bs + np.sum(hp) + float(envlp.ev_must_ch_total) - pv - wt)
     must, ch, dis, ev_actions = _mandatory_charging(envlp, ev_states)

@@ -28,10 +28,12 @@ CONSTANT_FIELDS = frozenset({
     "carbon_lambda1",
     "carbon_lambda2",
     "carbon_lambda3",
+    "carbon_load_core",
     "carbon_market_price",
     "carbon_queue_budget_mode",
     "carbon_quota_base",
     "carbon_reward_price",
+    "carbon_tax_enabled",
     "carbon_tax_rate",
     "comfort_scale",
     "coord_qev_norm",
@@ -108,4 +110,5 @@ CONSTANT_FIELDS = frozenset({
     "temp_max_off",
     "temp_min_off",
     "thermal_a",
+    "use_external_carbon_factor",
 })

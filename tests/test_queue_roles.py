@@ -71,14 +71,14 @@ def _obs_with_queue(e, **values):
 def test_core_queues_are_only_cross_period_accumulations():
     """核心队列只剩跨时段累积约束：恢复债务 / 服务欠账 / 碳预算累计。"""
     assert CORE_QUEUES == ("bes", "ev_deadline", "carbon")
-    assert REMOVED_QUEUES == ("comfort",)
-    assert DIAG_QUEUES == ("ev_demand", "grid", "peak")
+    assert REMOVED_QUEUES == ("comfort", "ev_demand")
+    assert DIAG_QUEUES == ("grid", "peak")
     assert set(CORE_QUEUES) | set(DIAG_QUEUES) | set(REMOVED_QUEUES) == {
         "bes", "ev_deadline", "carbon", "ev_demand", "grid", "peak", "comfort",
     }
     # 补贴队列已随补贴机制整体删除；舒适队列只留恒 0 占位，观测尺度一起删掉。
     assert "comfort" not in QUEUE_OBS_NORM and "subsidy" not in QUEUE_OBS_NORM
-    # ev_demand / peak 只作指标与诊断，不再进观测，对应观测尺度一并删除。
+    # ev_demand 队列已删除（恒 0 幽灵队列），peak 只作指标与诊断：都不进观测。
     assert "ev_demand" not in QUEUE_OBS_NORM and "peak" not in QUEUE_OBS_NORM
     assert {"bes", "carbon_queue", "ev_deadline", "grid"} == set(QUEUE_OBS_NORM)
 

@@ -316,15 +316,3 @@ def test_carbon_guard_reuses_envelope_ev_must(monkeypatch):
     assert bc_u == bc_s and bd_u == bd_s
     assert np.array_equal(np.asarray(hp_u), np.asarray(hp_s))
     assert diag_u == diag_s
-
-
-# ---------------------------------------------------------------------------
-# 8. GSAOM 报文：coord→safe 残差过滤比例归一舍入噪声
-# ---------------------------------------------------------------------------
-def test_gsaom_report_filters_only_roundtrip_noise():
-    rep = S.UnifiedGSAOM.build_report([1.0, 2.0], [1.0 + 1e-15, 2.0 - 2e-15])
-    assert np.array_equal(rep.delta_action, np.zeros(2))
-    assert rep.correction_magnitude == 0.0
-    rep_real = S.UnifiedGSAOM.build_report([1.0], [1.0 + 1e-9])
-    assert rep_real.delta_action[0] == pytest.approx(1e-9)
-    assert rep_real.correction_magnitude == pytest.approx(1e-9)

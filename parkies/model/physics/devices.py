@@ -26,6 +26,9 @@ class CarbonModel:
         self.mu_base = cfg.mu_base
         self.mu_pv = cfg.mu_pv_factor
         self.mu_wt = cfg.mu_wt_factor
+        # 碳税单价：元/吨 -> 元/kg。消费方是 physics/carbon.py 里
+        # CarbonLoadController.carbon_tax_cost（getattr(carbon_model, "tax_rate")），
+        # 本类不再提供同名方法，避免出现第二套碳税口径。
         self.tax_rate = cfg.carbon_tax_rate / 1000.0
     def mu_grid(self, pv, wt, total_load):
         # Fallback legacy model.  In the environment normally uses an
@@ -35,11 +38,6 @@ class CarbonModel:
         wt_frac = wt / (total_load + 1e-9)
         reduction = self.mu_pv * pv_frac + self.mu_wt * wt_frac
         return max(0.2, min(0.8, self.mu_base * (1.0 - reduction)))
-    def carbon_tax(self, emission):
-        # tax_rate 在构造时已由 元/吨 换算为 元/kg，此处直接相乘，不再除 1000。
-        # 口径与 physics/carbon.py 的 carbon_tax_cost 及 phases.py 的 cc_tax 一致。
-        return self.tax_rate * emission
-
     def carbon_cost(self, total_emission, n_buildings):
         quota = self.quota_base * n_buildings
         excess = total_emission - quota * 1.0
@@ -79,7 +77,7 @@ class HeterogeneousEVFleet:
         # 把电送回高碳时段，方向与 BES 侧口径一致（高碳惩罚充电、鼓励放电），
         # 也与 V2G 碳信用 r_ev_carbon 正比于 mu 一致。
         # 原式 (0.5 - mu) 方向相反：碳越干净越放电，与“低碳引导 V2G”相悖。
-        z = t[9] * price_diff + t[10] * soc_r + t[11] + t[13] * (mu - 0.5)
+        z = t[9] * price_diff + t[10] * soc_r + t[11] + t[12] * (mu - 0.5)
         return 1.0 / (1.0 + np.exp(-z))
 
     def step(self, actions, price, drive_energy, dt, mu=0.5):

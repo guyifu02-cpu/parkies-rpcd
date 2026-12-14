@@ -8,7 +8,7 @@ from __future__ import annotations
 # 并入自 carbon_ledger.py
 # ==========================================================================
 
-from typing import Any, Iterable
+from typing import Any
 import numpy as np
 
 from parkies.model.coordination.signals import RPCDSignals
@@ -57,14 +57,6 @@ class CarbonLedger:
     def avoided_emission(mu_grid: float, stored_mu: float, discharge_energy: float) -> float:
         return float(max(float(mu_grid) - float(stored_mu), 0.0) * max(float(discharge_energy), 0.0))
 
-    @staticmethod
-    def carbon_aware_charge_ratio(charge_energies: Iterable[float], charge_mus: Iterable[float], mu_threshold: float) -> float:
-        e = np.asarray(list(charge_energies), dtype=float)
-        m = np.asarray(list(charge_mus), dtype=float)
-        if e.size == 0 or e.sum() <= 1e-9:
-            return 0.0
-        return float(e[m <= float(mu_threshold)].sum() / max(e.sum(), 1e-9))
-
 # ==========================================================================
 # 并入自 carbon_load.py
 # ==========================================================================
@@ -110,13 +102,9 @@ class CarbonLoadController:
     def quota_step(self, env: Any, t: int, *, base_load: float, hvac_load: float,
                    grid_buy: float, emission: float) -> float:
         cfg = self.cfg
-        if hasattr(cfg, "carbon_hourly_quota"):
-            return float(getattr(cfg, "carbon_hourly_quota")) * cfg.dt
-        if hasattr(cfg, "carbon_daily_quota"):
-            # Settlement quota must sum to the daily quota.  The adaptive
-            # remaining-budget value is used only for Q_C below.
-            return float(cfg.carbon_daily_quota) / max(int(cfg.horizon), 1)
-        return float(cfg.carbon_queue_eps) * float(cfg.carbon_em_norm)
+        # Settlement quota must sum to the daily quota.  The adaptive
+        # remaining-budget value is used only for Q_C below.
+        return float(cfg.carbon_daily_quota) / max(int(cfg.horizon), 1)
 
     def queue_quota_step(self, env: Any, t: int, *, emission: float, settlement_quota: float) -> float:
         """Quota used by the Lyapunov carbon queue.

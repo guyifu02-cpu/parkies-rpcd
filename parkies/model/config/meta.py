@@ -79,7 +79,7 @@ FAMILIES: Dict[str, List[str]] = {
         'ev_eta_ch', 'ev_eta_dis',
         'ev_grid_headroom_recover', 'ev_hard_soc_margin',
         'ev_must_charge_in_renewable_signal', 'ev_must_charge_priority', 'ev_no_trip_prob',
-                'ev_queue_arrival_base', 'ev_recover_headroom_reserve',
+        'ev_recover_headroom_reserve',
         'ev_recover_headroom_util', 'ev_recover_include_hvac_headroom',
         'ev_service_flex_split', 'ev_soc_sigma',
         'ev_soft_pressure_warn_frac', 'ev_soft_pressure_warn_steps', 'ev_stochastic', 'ev_types',
@@ -189,11 +189,11 @@ FAMILY_UNITS: Dict[str, str] = {
 STRUCTURED: Dict[str, Dict] = {
     'ev_types': {
         'arity': 4,
-        'inner_arity': 14,
+        'inner_arity': 13,
         'columns': [
             'name', 'count', 'cap_kwh', 'p_ch_kw', 'p_dis_kw',
             'soc_init', 'soc_ref', 'soc_min', 'soc_max', 'price_w',
-            'soc_w', 'bias', 'subsidy_w', 'carbon_w',
+            'soc_w', 'bias', 'carbon_w',
         ],
     },
     'hvac_p_max': {

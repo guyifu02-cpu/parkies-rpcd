@@ -29,14 +29,13 @@ def e1_medium_conflict_overrides(
 
         # C11500 final EV fleet: mild deadline/service conflict, not G13 boundary.
         ev_types=(
-            ("private", 105, 50, 7, 5, 0.67, 0.85, 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),
-            ("taxi",     55, 60, 30, 20, 0.47, 0.90, 0.2, 0.90, 1.0, 0.5, -0.5, 0.5, 0.8),
-            ("bus",      20, 200, 60, 40, 0.77, 0.92, 0.3, 0.92, 0.5, 2.0, -1.5, 0.3, 0.3),
-            ("logistic", 28, 80, 22, 15, 0.57, 0.56, 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
+            ("private", 105, 50, 7, 5, 0.67, 0.85, 0.2, 0.95, 1.5, 1.2, -1.0, 1.0),
+            ("taxi",     55, 60, 30, 20, 0.47, 0.90, 0.2, 0.90, 1.0, 0.5, -0.5, 0.8),
+            ("bus",      20, 200, 60, 40, 0.77, 0.92, 0.3, 0.92, 0.5, 2.0, -1.5, 0.3),
+            ("logistic", 28, 80, 22, 15, 0.57, 0.56, 0.2, 0.90, 1.8, 0.3, -1.2, 0.6),
         ),
         ev_deadline_queue_gain=150.0,
 
-        use_external_carbon_factor=True,
         external_mu_base=0.56,
         external_mu_min=0.36,
         external_mu_max=0.84,
@@ -70,7 +69,6 @@ def normal_base_overrides(scenario_seed: int = 2024) -> Dict:
         wt_rated=400.0,
         grid_contract_cap=2200.0,
         late_window_grid_cap=1900.0,
-        use_external_carbon_factor=True,
         external_mu_base=0.52,
         external_mu_min=0.35,
         external_mu_max=0.75,
@@ -83,15 +81,10 @@ def normal_base_overrides(scenario_seed: int = 2024) -> Dict:
         bes_soc_init=500.0,
         bes_soc_ref=500.0,
         bes_p_max=300.0,
-        ev_enabled=True,
         ev_deadline_queue_eps=0.0015,
         ev_deadline_queue_gain=125.0,
         ev_deadline_queue_decay=0.68,
         safe_mode="lite",
-        carbon_load_core=True,
-        carbon_tax_enabled=False,
-        hvac_esoc_in_state=True,
-        marginal_ges_coord_enabled=True,
     )
 
 

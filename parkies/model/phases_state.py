@@ -91,9 +91,6 @@ class CarbonState:
     cc_tax: float = field(init=False, repr=False)
     charge_mu: float = field(init=False, repr=False)
     em: float = field(init=False, repr=False)
-    ev_avoided_emission: float = field(init=False, repr=False)
-    ev_charge_energies: list[float] = field(init=False, repr=False)
-    ev_charge_mus: list[float] = field(init=False, repr=False)
     mu: float = field(init=False, repr=False)
     r_ev_carbon: float = field(init=False, repr=False)
 
@@ -119,7 +116,6 @@ class RewardState:
     coord_trim_pen: float = field(init=False, repr=False)
     instant_baseline_reward: bool = field(init=False, repr=False)
     baseline_ev_action_tracking: float = 0.0
-    baseline_ev_carbon_action_bias: float = 0.0
     baseline_ev_user_service: float = 0.0
     baseline_ev_v2g_service_credit: float = 0.0
     c_terminal: float = field(init=False, repr=False)

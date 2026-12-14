@@ -52,7 +52,7 @@ VARIANT_KEYS.update({
     "baseline_ev_v2g_action_tracking_w", "baseline_ev_v2g_service_w", "baseline_instant_carbon_w",
     "baseline_instant_comfort_w", "bes_peak_support_enabled", "carbon_cost_scale", "carbon_mu_high",
     "carbon_mu_low", "cost_scale", "ev_hard_soc_margin", "ev_must_charge_priority",
-    "ev_queue_arrival_base", "ev_service_flex_split",
+    "ev_service_flex_split",
     "grid_import_envelope_enabled", "gta_precool_temp", "gta_release_temp",
     "nonurgent_charge_budget_enabled", "renewable_carbon_intensity", "renewable_charge_weight",
     "renewable_curtail_penalty", "renewable_curtail_scale", "renewable_discharge_weight",

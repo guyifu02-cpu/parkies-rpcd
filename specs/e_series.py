@@ -35,7 +35,9 @@ def generalization_scenario_specs() -> List[Tuple[str, Dict]]:
         ("G9_EVPrivateDominant", dict(config="G9_EVPrivateDominant", scenario_group="EV_fleet", scenario_name="ev_private_dominant", ev_types=_ev_profile_private_dominant(), carbon_daily_quota=9100.0)),
         ("G10_EVTaxiLogistics", dict(config="G10_EVTaxiLogistics", scenario_group="EV_fleet", scenario_name="ev_taxi_logistics", ev_types=_ev_profile_taxi_like(target_delta=0.05, init_delta=-0.05), carbon_daily_quota=11800.0)),
         ("G11_EVPublicService", dict(config="G11_EVPublicService", scenario_group="EV_fleet", scenario_name="ev_public_service", ev_types=_ev_profile_public_service(), carbon_daily_quota=10200.0)),
-        ("G12_EVLowV2GWillingness", dict(config="G12_EVLowV2GWillingness", scenario_group="EV_fleet", scenario_name="ev_low_v2g_willingness", carbon_daily_quota=9500.0, ev_types=tuple((x[0], x[1], x[2], x[3], max(1.0, x[4]*0.30), x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12]*0.30, x[13]) for x in _scale_ev_types(count_scale=1.20)))),
+        # 补贴权重列随补贴机制整体删除（原 x[12] 缩放已无读取点），本行只保留
+        # 车队规模与放电上限缩放，其余列沿用基准车队。
+        ("G12_EVLowV2GWillingness", dict(config="G12_EVLowV2GWillingness", scenario_group="EV_fleet", scenario_name="ev_low_v2g_willingness", carbon_daily_quota=9500.0, ev_types=tuple((x[0], x[1], x[2], x[3], max(1.0, x[4]*0.30), x[5], x[6], x[7], x[8], x[9], x[10], x[11], x[12]) for x in _scale_ev_types(count_scale=1.20)))),
     ]
     return typical
 
@@ -156,16 +158,17 @@ def resource_ablation_specs() -> List[Tuple[str, Dict]]:
 
     The experiment keeps EV demand in all configurations.  The switches only
     decide whether HVAC/BES/EV is exposed as a flexible generalized-storage
-    optimization resource.
+    optimization resource.  开关默认为 True（灵活），因此每行只列出被关闭的
+    资源：未列出的开关保持默认灵活，消融含义与显式写 True 完全一致。
     """
     return [
         ("R0_NoFlexibleGES", dict(exp_hvac_flexible=False, exp_bes_flexible=False, exp_ev_flexible=False, exp_v2g_enabled=False, config="R0_NoFlexibleGES")),
-        ("R1_HVACOnly", dict(exp_hvac_flexible=True, exp_bes_flexible=False, exp_ev_flexible=False, exp_v2g_enabled=False, config="R1_HVACOnly")),
-        ("R2_BESOnly", dict(exp_hvac_flexible=False, exp_bes_flexible=True, exp_ev_flexible=False, exp_v2g_enabled=False, config="R2_BESOnly")),
-        ("R3_EVOnly", dict(exp_hvac_flexible=False, exp_bes_flexible=False, exp_ev_flexible=True, exp_v2g_enabled=True, config="R3_EVOnly")),
-        ("R4_HVAC_BES", dict(exp_hvac_flexible=True, exp_bes_flexible=True, exp_ev_flexible=False, exp_v2g_enabled=False, config="R4_HVAC_BES")),
-        ("R5_BES_EV", dict(exp_hvac_flexible=False, exp_bes_flexible=True, exp_ev_flexible=True, exp_v2g_enabled=True, config="R5_BES_EV")),
-        ("R6_FullGES", dict(exp_hvac_flexible=True, exp_bes_flexible=True, exp_ev_flexible=True, exp_v2g_enabled=True, config="R6_FullGES")),
+        ("R1_HVACOnly", dict(exp_bes_flexible=False, exp_ev_flexible=False, exp_v2g_enabled=False, config="R1_HVACOnly")),
+        ("R2_BESOnly", dict(exp_hvac_flexible=False, exp_ev_flexible=False, exp_v2g_enabled=False, config="R2_BESOnly")),
+        ("R3_EVOnly", dict(exp_hvac_flexible=False, exp_bes_flexible=False, config="R3_EVOnly")),
+        ("R4_HVAC_BES", dict(exp_ev_flexible=False, exp_v2g_enabled=False, config="R4_HVAC_BES")),
+        ("R5_BES_EV", dict(exp_hvac_flexible=False, config="R5_BES_EV")),
+        ("R6_FullGES", dict(config="R6_FullGES")),
     ]
 
 
@@ -199,19 +202,16 @@ def safe_mechanism_ablation_specs() -> List[Tuple[str, Dict, bool, bool]]:
     Lyapunov 队列 / 边际 GES 协调器 / 安全层。碳账本、teacher/BC 与预算动作
     不参与在线优化，故不作为消融阶段。
     """
+    # 协调开关默认为 True（开启）：M0/M1 显式关闭，M2/M3 用默认值即代表开启。
     no_coord = dict(
         marginal_ges_coord_enabled=False,
         unified_ges_coord_enabled=False,
     )
-    with_coord = dict(
-        marginal_ges_coord_enabled=True,
-        unified_ges_coord_enabled=True,
-    )
     return [
         ("M0_ActorOnly", {**no_coord, "config": "M0_ActorOnly"}, False, False),
         ("M1_AddQueues", {**no_coord, "config": "M1_AddQueues"}, True, False),
-        ("M2_AddMarginalCoordinator", {**with_coord, "config": "M2_AddMarginalCoordinator"}, True, False),
-        ("M3_Full_QueueCoordSafety", {**with_coord, "config": "M3_Full_QueueCoordSafety"}, True, True),
+        ("M2_AddMarginalCoordinator", {"config": "M2_AddMarginalCoordinator"}, True, False),
+        ("M3_Full_QueueCoordSafety", {"config": "M3_Full_QueueCoordSafety"}, True, True),
     ]
 
 

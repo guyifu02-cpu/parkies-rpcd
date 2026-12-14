@@ -43,9 +43,50 @@ def operating_schedule(cfg: HVACConfig, hour, work, outdoor, chi, tmin, tmax):
     return enabled, comfort, minimum
 
 
+# 舒适带只取决于当日工况表 data["work"]，按 episode 内容签名缓存，
+# 避免每步为 10 栋楼重复做 numpy 标量索引。
+_WORK_MASK_CACHE: dict = {"key": None, "value": None}
+
+
+def _work_mask(env: Any):
+    """各时段是否工作（``data["work"] > 0.5``），按内容签名缓存。
+
+    返回 None 表示工况表不可用，调用方回退到原始表达式，异常行为不变。
+    """
+    data = getattr(env, "data", None)
+    raw = None
+    if isinstance(data, dict):
+        try:
+            raw = data.get("work")
+        except Exception:
+            raw = None
+    arr = None
+    key = None
+    try:
+        arr = np.asarray(raw, dtype=float)
+        key = (arr.shape, arr.tobytes())
+    except Exception:
+        arr = None
+    cache = _WORK_MASK_CACHE
+    if arr is not None and cache["key"] == key:
+        return cache["value"]
+    if arr is None:
+        cache["key"] = None
+        cache["value"] = None
+        return None
+    value = arr > 0.5
+    cache["key"] = key
+    cache["value"] = value
+    return value
+
+
 def comfort_bounds(env: Any, t: int) -> Tuple[np.ndarray, np.ndarray]:
     d = env.data
-    work = bool(d["work"][min(t, env.cfg.horizon - 1)] > 0.5)
+    mask = _work_mask(env)
+    if mask is not None:
+        work = bool(mask[min(t, env.cfg.horizon - 1)])
+    else:
+        work = bool(d["work"][min(t, env.cfg.horizon - 1)] > 0.5)
     if work:
         return env.cfg.temp_min_work.copy(), env.cfg.temp_max_work.copy()
     return env.cfg.temp_min_off.copy(), env.cfg.temp_max_off.copy()
@@ -153,6 +194,59 @@ def comfort_neutral_baseline_power(env: Any, t: int, tmin: np.ndarray, tmax: np.
     # T_next = pred_no + chi*b*P => P = (target - pred_no)/(chi*b)
     p = (target - pred_no) / np.where(np.abs(denom) < 1e-9, np.sign(denom) * 1e-9 + 1e-9, denom)
     return np.clip(p, 0.0, cfg.hvac_p_max)
+
+
+#: 导入时的中性基线实现。被替换（monkeypatch）时向量化路径不适用，
+#: 调用方回退到逐点计算，数值与原实现保持一致。
+_COMFORT_NEUTRAL_IMPL = comfort_neutral_baseline_power
+
+
+def comfort_neutral_baseline_power_series(env: Any, ks) -> np.ndarray:
+    """多时段 HVAC 中性基线功率（按楼栋求和），一次 numpy 计算。
+
+    与逐个时段调用 :func:`comfort_neutral_baseline_power` 再求和逐位一致：
+    目标温度、预测温度、归一化系数与裁剪的运算顺序完全相同，只是把
+    ``N`` 个时段 × ``n_buildings`` 栋楼合成一次 ``(N, n_buildings)`` 运算。
+    """
+    if comfort_neutral_baseline_power is not _COMFORT_NEUTRAL_IMPL:
+        raise RuntimeError("comfort_neutral_baseline_power has been replaced")
+    cfg = env.cfg
+    d = env.data
+    k_arr = np.asarray(ks, dtype=int).reshape(-1)
+    if k_arr.size == 0:
+        return np.zeros(0, dtype=float)
+    tt = np.minimum(k_arr, cfg.horizon - 1)
+    mask = _work_mask(env)
+    if mask is None:
+        raise RuntimeError("work schedule is unavailable")
+    flags = mask[tt]
+    # 舒适带只有「工作/离岗」两种，各自取一次（与逐点调用 env.ges 相同）。
+    target = np.zeros((k_arr.size, int(cfg.n_buildings)), dtype=float)
+    rows = np.flatnonzero(flags)
+    if rows.size:
+        tmin, tmax = env.ges.comfort_bounds(env, int(k_arr[int(rows[0])]))
+        target[rows] = 0.5 * (np.asarray(tmin, dtype=float) + np.asarray(tmax, dtype=float))
+    rows = np.flatnonzero(~flags)
+    if rows.size:
+        tmin, tmax = env.ges.comfort_bounds(env, int(k_arr[int(rows[0])]))
+        target[rows] = 0.5 * (np.asarray(tmin, dtype=float) + np.asarray(tmax, dtype=float))
+    bld = env.step_building
+    inertia = np.asarray(bld.thermal_a, dtype=float)
+    gain = np.asarray(bld.internal_gain_b, dtype=float)
+    temp = np.asarray(env.temp, dtype=float)
+    outdoor = np.asarray(d["tout"], dtype=float)[tt]
+    internal = np.asarray(d["internal"], dtype=float).T[tt]
+    # free_temperature 对温度是仿射的；这里保留与 free_temperature 相同的
+    # 逐项运算顺序，因此每个元素与逐点调用逐位一致。
+    pred_no = (inertia[None, :] * temp[None, :]
+               + (1.0 - inertia)[None, :] * outdoor[:, None]
+               + gain[None, :] * internal)
+    # denom 是逐楼栋向量（hvac_b 逐楼），归一化与兜底与逐点实现完全一致。
+    denom = float(cfg.thermal_chi) * env.step_hvac.hvac_b
+    denom = np.where(np.abs(denom) < 1e-9, np.sign(denom) * 1e-9 + 1e-9, denom)
+    p = (target - pred_no) / denom
+    return np.sum(np.clip(p, 0.0, cfg.hvac_p_max), axis=1)
+
 
 def hvac_esoc_cluster(env: Any, t: int | None = None) -> np.ndarray:
     """Cluster-level HVAC ESOC at the current temperature."""

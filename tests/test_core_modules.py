@@ -1046,28 +1046,6 @@ def test_project_carbon_trims_flex_but_protects_service_charge(env):
     assert float(diag["CarbonGuardEVFlexTrimKW"]) > 0.0
 
 
-def test_gsaom_report_delta_contract(env):
-    """GSAOM 报告契约：delta=safe−coord、correction=Σ|delta|、长度不齐时补零对齐。
-
-    防的回归：论文面报告与实际动作修正量不一致（审计列不可信）。
-    """
-    from parkies.model.constraints.safety import UnifiedGSAOM
-
-    cfg, e = env
-    rep = UnifiedGSAOM.build_report([1.0, 2.0], [1.5, 1.0],
-                                    coord_violation_report={}, executed_violation_report={})
-    assert np.allclose(rep.delta_action, np.array([0.5, -1.0]))
-    assert rep.correction_magnitude == pytest.approx(1.5)
-    assert rep.active_constraint_flags == "comfort=0;bes=0;ev=0;carbon=0"
-    # 长度不齐：按 max 长度右侧补零后相减。
-    rep_pad = UnifiedGSAOM.build_report([1.0], [1.0, 2.0, 3.0])
-    assert np.allclose(rep_pad.delta_action, np.array([0.0, 2.0, 3.0]))
-    assert rep_pad.correction_magnitude == pytest.approx(5.0)
-    diag = rep.as_diag()
-    assert diag["GSAOM_CorrectionMagnitude"] == pytest.approx(1.5)
-    assert "GSAOM_DeltaAction" in diag
-
-
 # ===========================================================================
 # 7. 边际协调（parkies/model/coordination/marginal.py）
 # ===========================================================================

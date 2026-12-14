@@ -4,12 +4,12 @@
 --------
 1. **核心三类**（论文 §4.3.1）:bes / ev_deadline / carbon
    它们进入奖励漂移、状态观测与协调器影子价。
-2. **诊断三类**:ev_demand / grid / peak（只进指标/诊断；仅 grid 仍进观测）
+2. **诊断两类**:grid / peak（只进指标/诊断；仅 grid 仍进观测）
    只进状态与诊断量，不进漂移。
 3. 每个队列的统一形式:q ← max(0, η·q + a − ε)
    其中 a 是本步"到达压力"，ε 是允许松弛。
 4. **同一队列在三个消费者（状态 / 影子价 / 漂移）上使用同一套尺度**，
-   尺度由 QueueSpec.norm 给出（当前先沿用 config 的 coord_*_norm）。
+   尺度由 QUEUE_OBS_NORM 给出（当前先沿用 config 的 coord_*_norm）。
 5. **只保留跨时段累积约束**：能在同一时刻由物理/投影直接保证的约束
    不再设虚拟队列（逐队列判定见 docs/队列职责.md）。
 
@@ -26,10 +26,18 @@
    兼容处理：队列字段 comfort 保留为恒 0 占位数组、影子价 qT 恒为 0.0，
    以便 coordination/signals.py、framework/pure_lyap.py 和指标列 q_hvac
    继续按原样读取；占位值不参与任何更新、漂移与观测。
+
+[queue:ev_demand] EV 未服务能量欠账队列（幽灵队列）：
+   更新式 q ← max(0, q − 服务量 + ev_queue_arrival_base·dt)，而
+   ev_queue_arrival_base 恒为 0（配置字段已删除），初值也为 0，
+   于是该队列在任何场景下都恒为 0：既不进观测/漂移/奖励，也不影响任何
+   可行性判定，只是白白占用一个字段。
+   兼容处理：队列字段 ev_demand 保留为恒 0 占位数组（与 comfort 同款），
+   以便 parkies/model/step_info.py 的诊断键 q_ev_demand 继续按原样读取；
+   占位值不参与任何更新、漂移与观测。
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Dict
 
 import numpy as np
@@ -38,27 +46,16 @@ from parkies.model.config.protocol import queue_coefficients
 from parkies.core.diagnostics import note_failure
 
 
-@dataclass(frozen=True)
-class QueueSpec:
-    """一条虚拟队列的规格。"""
-
-    name: str
-    eta: float = 1.0      # 衰减系数
-    gain: float = 1.0     # 压力增益
-    eps: float = 0.0      # 允许松弛
-    norm: float = 1.0     # 观测/影子价统一尺度
-    core: bool = True     # 是否进入 Lyapunov 漂移
-
-
 #: 论文 §4.3.1 的核心队列：只保留跨时段累积约束
 #: （bes 恢复债务 / ev_deadline 服务欠账 / carbon 碳预算累计）
 CORE_QUEUES = ("bes", "ev_deadline", "carbon")
 
-#: 只进状态与诊断的四条队列
-DIAG_QUEUES = ("ev_demand", "grid", "peak")
+#: 只进状态与诊断的两条队列
+DIAG_QUEUES = ("grid", "peak")
 
-#: 已被硬投影保证、因而不再设虚拟队列的约束（字段保留为恒 0 占位）
-REMOVED_QUEUES = ("comfort",)
+#: 已删除、不再设虚拟队列的约束（字段保留为恒 0 占位）
+#: comfort：由 GSAOM 每步投影保证；ev_demand：恒 0 幽灵队列，无读取点。
+REMOVED_QUEUES = ("comfort", "ev_demand")
 
 
 #: 状态观测里各队列的归一化尺度（集中定义，避免魔数散落）
@@ -105,6 +102,8 @@ class LyapunovQueues:
             # 碳队列的暖启动：给早期策略一点预期压力，不改变结算口径。
             self.carbon = float(self.cfg.rpcd_carbon_queue_warm_start)
         self.ev_soc = [0.0] * self.n_ev_types
+        # ev_demand 队列已删除（恒 0 幽灵队列）：只保留恒 0 占位数组，
+        # 供诊断键 q_ev_demand 读取，不参与任何更新、漂移与观测。
         self.ev_demand = [0.0] * self.n_ev_types
         self.ev_deadline = [0.0] * self.n_ev_types
 
@@ -168,10 +167,13 @@ class LyapunovQueues:
                ed: float, bs: float, hp, pv: float, wt: float,
                gb: float, ec_pt, ed_pt, cum_quota_after: float,
                carbon_quota_t: float) -> dict:
-        """更新四类核心队列与四条诊断队列，并返回本步的压力中间量。
+        """更新三类核心队列与两条诊断队列，并返回本步的压力中间量。
 
         统一形式 q ← max(0, η·q + a − ε)；返回的字段供奖励与漂移继续使用
         （bes_pressure / ev_deadline_norm_mean / 各类诊断量）。
+
+        ``ec_pt`` / ``ed_pt`` 原本只服务于已删除的诊断队列 ev_demand，
+        现在仅为兼容调用方签名而保留。
         """
         cfg = env.cfg
         # ==================== ① 碳预算队列 ====================
@@ -215,10 +217,7 @@ class LyapunovQueues:
         for i, st in enumerate(_ev_states_post):
             # 主队列：只有"剩余可恢复能力不足"时才上升。
             self.ev_deadline[i] = env.ev_ctrl.deadline_queue_next(self.ev_deadline[i], st)
-            # 诊断队列：EV 欠额，只进观测与诊断（不进漂移、不进奖励）。
-            ev_sr_i = ec_pt[i] * cfg.dt + 0.5 * ed_pt[i] * cfg.dt
-            _arr_base = cfg.ev_queue_arrival_base * cfg.dt
-            self.ev_demand[i] = max(self.ev_demand[i] - ev_sr_i + _arr_base, 0.0)
+            # 诊断队列 ev_demand 已删除（恒 0 幽灵队列，无更新、无读取点）。
         _ev_deadline_norm_mean = env.ev_ctrl.deadline_norm_mean(_ev_states_post)
 
         # ==================== ④ HVAC 舒适队列（已删除）====================

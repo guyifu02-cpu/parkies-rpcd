@@ -9,10 +9,9 @@
     阶段 2  BES 动作与安全（写入 9 个）
         intent.bes_ch_int, intent.bes_dis_int, intent.br, intent.hvac_ch_int,
         intent.hvac_dis_int, intent.safe_mode, res.bc, res.bd, res.bes_required_now
-    阶段 3  EV 动作与协调（写入 28 个）
+    阶段 3  EV 动作与协调（写入 25 个）
         audit.coord_diag, audit.gsaom_bes_diag, audit.gsaom_diag, audit.gsaom_ev_diag,
         audit.gsaom_hvac_diag, audit.phase1_action_correction, carbon.charge_mu,
-        carbon.ev_avoided_emission, carbon.ev_charge_energies, carbon.ev_charge_mus,
         costs.coord_trim_pen, intent.ev_flex_int, intent.ev_v2g_int,
         intent.phase1_decoded_actor_dispatch_kw, intent.phase1_executed_dispatch_kw,
         intent.phase1_legacy_pre_coord_dispatch_kw, intent.phase2_coord_dispatch_kw,
@@ -177,8 +176,6 @@ def _phase_4(ctx: StepContext, res: ResourceState, carbon: CarbonState) -> None:
     carbon.em = carbon.mu * res.gb * ctx.cfg.dt
     carbon.cum_emission_before = ctx.env.cum_emission
     ctx.env.cum_emission += max(carbon.em, 0)
-    ctx.env.cum_ev_ch += res.ec * ctx.cfg.dt
-    ctx.env.cum_ev_dis += res.ed * ctx.cfg.dt
 
 def _phase_5(ctx: StepContext, res: ResourceState) -> None:
     """阶段 5：温度动态。按热平衡模型更新室内温度，并计算舒适度偏差。
@@ -208,11 +205,6 @@ def _phase_6(ctx: StepContext, res: ResourceState, carbon: CarbonState) -> None:
     # 此前两处各写一遍表达式，正是 P0-1「指标按 init、奖励按 ref」错配的根因。
     res.bes_terminal_dev = measure_bes_terminal(ctx.env.soc, ctx.cfg)
     ctx.env.soc_ev = list(res.soc_new)
-
-    # Track EV SOC extremes per type
-    for ev_index in range(ctx.env.ev.n_types):
-        ctx.env.ev_soc_end[ev_index] = ctx.env.soc_ev[ev_index]
-        ctx.env.ev_soc_min_reached[ev_index] = min(ctx.env.ev_soc_min_reached[ev_index], ctx.env.soc_ev[ev_index])
 
 def _phase_7(ctx: StepContext, res: ResourceState, carbon: CarbonState) -> None:
     """阶段 7：碳成本。计算碳交易成本、碳税与碳守卫带来的避免排放收益。
@@ -245,33 +237,11 @@ def _phase_7(ctx: StepContext, res: ResourceState, carbon: CarbonState) -> None:
         carbon.carbon_synergy = ctx.cfg.carbon_synergy_w * carbon.cc_tax * carbon.cc / max(abs(carbon.cc) + abs(carbon.cc_tax), 0.01)
     carbon.carbon_obj = ctx.env.carbon_load.objective_carbon_cost(carbon.cc, carbon.cc_tax)
 
-    # V2G carbon credit via green bank
-    # Charge adds low-carbon electrons to green bank
-    mu_ref = 0.5
-    total_green_withdraw = 0.0
-    # ---- ① 遍历 range(self.ev.n_types) ----
-    for index in range(ctx.env.ev.n_types):
-        low_carbon_score = max(0.0, min(1.0, (mu_ref - carbon.mu) / (mu_ref - 0.2 + 1e-6)))
-        ctx.env.ev_green_bank[index] += res.ec_pt[index] * ctx.cfg.dt * low_carbon_score
-
-        # Only discharge above ref SOC can count for carbon credit
-        cap_i = ctx.env.ev.cap_by_type[index]
-        ref_i = ctx.env.ev.ref_kwh_by_type[index]
-        excess_soc = max(0.0, ctx.env.soc_ev[index] - ref_i - 0.05 * cap_i)
-        max_credit_dis = min(res.ed_pt[index] * ctx.cfg.dt, excess_soc)
-
-        # Withdraw from green bank: only green electrons
-        green_withdraw = min(max_credit_dis, ctx.env.ev_green_bank[index])
-        ctx.env.ev_green_bank[index] -= green_withdraw
-        total_green_withdraw += green_withdraw
-
-    carbon.r_ev_carbon = total_green_withdraw * ctx.cfg.ev_carbon_quota_rate * carbon.mu * 500.0 / 1000.0
-    carbon.r_ev_carbon = min(carbon.r_ev_carbon, 0.40 * res.ed * ctx.cfg.dt)
-    if ctx.cfg.carbon_load_core:
-        # In the main algorithm, V2G is rewarded economically through reduced
-        # grid purchase and carbon-trading settlement, not through an extra
-        # duplicated green-bank credit.
-        carbon.r_ev_carbon = 0.0
+    # V2G 碳信用（绿色银行）扩展已删除：主路径 carbon_load_core 恒真，
+    # r_ev_carbon 算完立即被清零，绿色银行累加/支取恒不生效
+    # （见 docs/优化分析_第六轮.md 第 5.1 节）。r_ev_carbon 仍是指标列
+    # （metrics/trajectory_export.py 的 v2g_credit），故保留字段并恒取 0。
+    carbon.r_ev_carbon = 0.0
 
 def _phase_8(
     ctx: StepContext,

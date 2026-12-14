@@ -10,7 +10,7 @@ from parkies.framework.cases import as_cases
 from typing import Dict, List, Optional, Tuple
 
 
-EVType = Tuple[str, int, float, float, float, float, float, float, float, float, float, float, float, float]
+EVType = Tuple[str, int, float, float, float, float, float, float, float, float, float, float, float]
 
 
 TYPE_ORDER = ("private", "taxi", "bus", "logistic")
@@ -18,13 +18,13 @@ TYPE_ORDER = ("private", "taxi", "bus", "logistic")
 
 BASE_TYPE_PARAMS: Dict[str, Dict[str, float]] = {
     "private": dict(count=120, cap=50, p_ch=7,  p_dis=5,  init=0.70, target=0.80, soc_min=0.20, soc_max=0.95,
-                    price_sens=1.5, soc_sens=1.2, bias=-1.0, subsidy_sens=0.8, carbon_sens=1.0),
+                    price_sens=1.5, soc_sens=1.2, bias=-1.0, carbon_sens=1.0),
     "taxi":    dict(count=40,  cap=60, p_ch=30, p_dis=20, init=0.50, target=0.85, soc_min=0.20, soc_max=0.90,
-                    price_sens=1.0, soc_sens=0.5, bias=-0.5, subsidy_sens=0.5, carbon_sens=0.8),
+                    price_sens=1.0, soc_sens=0.5, bias=-0.5, carbon_sens=0.8),
     "bus":     dict(count=20,  cap=200,p_ch=60, p_dis=40, init=0.80, target=0.90, soc_min=0.30, soc_max=0.90,
-                    price_sens=0.5, soc_sens=2.0, bias=-1.5, subsidy_sens=0.3, carbon_sens=0.3),
+                    price_sens=0.5, soc_sens=2.0, bias=-1.5, carbon_sens=0.3),
     "logistic":dict(count=20,  cap=80, p_ch=22, p_dis=15, init=0.60, target=0.50, soc_min=0.20, soc_max=0.90,
-                    price_sens=1.8, soc_sens=0.3, bias=-1.2, subsidy_sens=0.6, carbon_sens=0.6),
+                    price_sens=1.8, soc_sens=0.3, bias=-1.2, carbon_sens=0.6),
 }
 
 
@@ -32,7 +32,7 @@ def _scale_ev_types(count_scale: float = 1.0, target_delta: float = 0.0, init_de
     """Return EV type tuples scaled around the v72a standard-case fleet.
 
     Tuple format: (name, n, cap, p_ch, p_dis, soc_init, soc_ref, soc_min,
-    soc_max, price_w, soc_w, bias, subsidy_w, carbon_w).
+    soc_max, price_w, soc_w, bias, carbon_w).
     """
     base = make_ev_types()
     out = []
@@ -48,30 +48,30 @@ def _scale_ev_types(count_scale: float = 1.0, target_delta: float = 0.0, init_de
 def _ev_profile_private_dominant(target_delta: float = 0.0, init_delta: float = 0.0):
     """Commuter/private-car dominated EV fleet for E3 generalization."""
     return (
-        ("private", 220, 50, 7, 5, max(0.2, min(0.95, 0.70 + init_delta)), max(0.2, min(0.95, 0.80 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),
-        ("taxi", 18, 60, 30, 20, max(0.2, min(0.90, 0.50 + init_delta)), max(0.2, min(0.90, 0.85 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.5, 0.8),
-        ("bus", 8, 200, 60, 40, max(0.3, min(0.90, 0.80 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3, 0.3),
-        ("logistic", 12, 80, 22, 15, max(0.2, min(0.90, 0.60 + init_delta)), max(0.2, min(0.90, 0.50 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
+        ("private", 220, 50, 7, 5, max(0.2, min(0.95, 0.70 + init_delta)), max(0.2, min(0.95, 0.80 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 1.0),
+        ("taxi", 18, 60, 30, 20, max(0.2, min(0.90, 0.50 + init_delta)), max(0.2, min(0.90, 0.85 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.8),
+        ("bus", 8, 200, 60, 40, max(0.3, min(0.90, 0.80 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3),
+        ("logistic", 12, 80, 22, 15, max(0.2, min(0.90, 0.60 + init_delta)), max(0.2, min(0.90, 0.50 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6),
     )
 
 
 def _ev_profile_taxi_like(target_delta: float = 0.0, init_delta: float = -0.05):
     """High-turnover taxi/logistics fleet with short effective controllable windows."""
     return (
-        ("private", 70, 50, 7, 5, max(0.2, min(0.95, 0.65 + init_delta)), max(0.2, min(0.95, 0.82 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),
-        ("taxi", 120, 60, 30, 20, max(0.2, min(0.90, 0.45 + init_delta)), max(0.2, min(0.90, 0.88 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.5, 0.8),
-        ("bus", 10, 200, 60, 40, max(0.3, min(0.90, 0.78 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3, 0.3),
-        ("logistic", 80, 80, 22, 15, max(0.2, min(0.90, 0.55 + init_delta)), max(0.2, min(0.90, 0.60 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
+        ("private", 70, 50, 7, 5, max(0.2, min(0.95, 0.65 + init_delta)), max(0.2, min(0.95, 0.82 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 1.0),
+        ("taxi", 120, 60, 30, 20, max(0.2, min(0.90, 0.45 + init_delta)), max(0.2, min(0.90, 0.88 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.8),
+        ("bus", 10, 200, 60, 40, max(0.3, min(0.90, 0.78 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3),
+        ("logistic", 80, 80, 22, 15, max(0.2, min(0.90, 0.55 + init_delta)), max(0.2, min(0.90, 0.60 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6),
     )
 
 
 def _ev_profile_public_service(target_delta: float = 0.0, init_delta: float = 0.0):
     """Bus/logistics-heavy fleet with larger batteries and stronger V2G potential."""
     return (
-        ("private", 60, 50, 7, 5, max(0.2, min(0.95, 0.70 + init_delta)), max(0.2, min(0.95, 0.80 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 0.8, 1.0),
-        ("taxi", 30, 60, 30, 20, max(0.2, min(0.90, 0.50 + init_delta)), max(0.2, min(0.90, 0.85 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.5, 0.8),
-        ("bus", 55, 200, 60, 40, max(0.3, min(0.90, 0.80 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3, 0.3),
-        ("logistic", 55, 80, 22, 15, max(0.2, min(0.90, 0.60 + init_delta)), max(0.2, min(0.90, 0.55 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
+        ("private", 60, 50, 7, 5, max(0.2, min(0.95, 0.70 + init_delta)), max(0.2, min(0.95, 0.80 + target_delta)), 0.2, 0.95, 1.5, 1.2, -1.0, 1.0),
+        ("taxi", 30, 60, 30, 20, max(0.2, min(0.90, 0.50 + init_delta)), max(0.2, min(0.90, 0.85 + target_delta)), 0.2, 0.90, 1.0, 0.5, -0.5, 0.8),
+        ("bus", 55, 200, 60, 40, max(0.3, min(0.90, 0.80 + init_delta)), max(0.3, min(0.90, 0.90 + target_delta)), 0.3, 0.90, 0.5, 2.0, -1.5, 0.3),
+        ("logistic", 55, 80, 22, 15, max(0.2, min(0.90, 0.60 + init_delta)), max(0.2, min(0.90, 0.55 + target_delta)), 0.2, 0.90, 1.8, 0.3, -1.2, 0.6),
     )
 
 
@@ -83,7 +83,6 @@ def make_ev_types(
     charge_scale: float = 1.0,
     discharge_scale: float = 1.0,
     discharge_scale_by_type: Optional[Dict[str, float]] = None,
-    subsidy_scale: float = 1.0,
     carbon_scale: float = 1.0,
     homogeneous_params: Optional[Dict[str, float]] = None,
 ) -> Tuple[EVType, EVType, EVType, EVType]:
@@ -113,7 +112,6 @@ def make_ev_types(
         out.append((
             typ, n, cap, p_ch, p_dis, s0, st, float(p["soc_min"]), float(p["soc_max"]),
             float(p["price_sens"]), float(p["soc_sens"]), float(p["bias"]),
-            float(p["subsidy_sens"]) * float(subsidy_scale),
             float(p["carbon_sens"]) * float(carbon_scale),
         ))
     return tuple(out)  # type: ignore[return-value]

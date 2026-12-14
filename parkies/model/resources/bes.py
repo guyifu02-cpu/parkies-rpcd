@@ -54,7 +54,11 @@ def carbon_adjustment(cfg: BESConfig, bc, bd, mu, bank, signal):
 
 
 def guard_recovery(cfg: BESConfig, soc, remaining_steps, dt, mode, ratio, bc, bd):
-    """完整模式保留严格正缺口，轻量模式保留原有 1e-9 阈值和放电上限。"""
+    """完整模式保留严格正缺口，轻量模式保留原有 1e-9 阈值和放电上限。
+
+    ``safe_mode`` 在配置与 specs 中恒为 ``"lite"``，``"full"`` 分支生产不可达；
+    保留是因为单元测试直接断言 full/lite 的正缺口阈值差异。
+    """
     full = mode == "full"
     if not full and not cfg.bes_recoverability_lite:
         return bc, bd, cfg.bes_soc_min, 0.0, 0.0
@@ -85,8 +89,6 @@ def step(env, bc: float, bd: float, charge_mu: float, mu: float):
     env.bes_avoided_emission_cum += float(carbon_saving)
     soc_pre = float(env.soc)
     env.soc, be = transition(cfg.bes, env.soc, bc, bd, cfg.dt)
-    env.bes_soc_min_reached = min(env.bes_soc_min_reached, env.soc)
-    env.bes_soc_end = env.soc
     return soc_pre, be, carbon_saving
 
 

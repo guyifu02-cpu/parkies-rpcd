@@ -30,6 +30,77 @@ def _ev_must_charge_power_by_type(env, t: int, states=None):
     return env.ev_ctrl.must_charge_power_by_type(env, t, states=states)
 
 
+# 各时段基础负荷之和：只依赖当日 base 曲线，按 episode 内容签名缓存。
+_BASE_SUMS_CACHE: dict = {"key": None, "value": None}
+
+#: 当前快照的逐时段输入表 k -> (base, pv, wt, hvac, cap)。
+_HEADROOM_BATCH: dict = {}
+
+
+def _base_column_sums(env):
+    """各时段基础负荷之和（按 episode 内容签名缓存）。
+
+    每个时段都用与标量路径相同的归约 ``base[:, k].sum()`` 计算，数值逐位一致；
+    曲线内容变化（换 episode / 就地改写）时签名失效，自动重算。
+    """
+    data = getattr(env, "data", None)
+    raw = None
+    if isinstance(data, dict):
+        try:
+            raw = data.get("base")
+        except Exception:
+            raw = None
+    arr = None
+    key = None
+    try:
+        arr = np.asarray(raw, dtype=float)
+        if arr.ndim != 2:
+            arr = None
+        else:
+            key = (arr.shape, arr.tobytes())
+    except Exception:
+        arr = None
+    cache = _BASE_SUMS_CACHE
+    if arr is not None and cache["key"] == key:
+        return cache["value"]
+    if arr is None:
+        cache["key"] = None
+        cache["value"] = None
+        return None
+    value = np.array([arr[:, k].sum() for k in range(arr.shape[1])], dtype=float)
+    cache["key"] = key
+    cache["value"] = value
+    return value
+
+
+def _headroom_inputs(env, ks):
+    """一次算好若干未来时段的 (base, pv, wt, hvac, cap)。
+
+    返回 ``k -> (base, pv, wt, hvac, cap)``。其中 HVAC 中性基线用一次
+    ``(N, n_buildings)`` 向量化算完（替代逐时段重算 10 栋楼），其余输入
+    与标量路径取自同一份数据。任何一步不可用时抛异常，由调用方回退到
+    逐时段计算，异常行为与原实现一致。
+    """
+    cfg = env.cfg
+    k_arr = np.asarray(ks, dtype=int).reshape(-1)
+    if k_arr.size == 0:
+        return {}
+    kk = np.clip(k_arr, 0, int(cfg.horizon) - 1)
+    base_sums = _base_column_sums(env)
+    base = np.zeros(kk.size, dtype=float) if base_sums is None else base_sums[kk]
+    data = getattr(env, "data", None)
+    pv_raw = data.get("pv", np.zeros(cfg.horizon)) if isinstance(data, dict) else np.zeros(cfg.horizon)
+    pv = np.asarray(pv_raw, dtype=float)[kk]
+    wt = np.asarray(getattr(env, "wt_power", np.zeros(cfg.horizon)), dtype=float)[kk]
+    if bool(cfg.ev_recover_include_hvac_headroom):
+        hvac = _hvac_res.comfort_neutral_baseline_power_series(env, kk)
+    else:
+        hvac = np.zeros(kk.size, dtype=float)
+    caps = [env._grid_import_cap(int(k)) for k in kk]
+    return {int(k): (float(base[i]), float(pv[i]), float(wt[i]), float(hvac[i]), float(caps[i]))
+            for i, k in enumerate(kk)}
+
+
 def _ev_grid_headroom(env, t: int) -> float:
     """Approximate future grid headroom available for EV recovery.
 
@@ -37,20 +108,26 @@ def _ev_grid_headroom(env, t: int) -> float:
     """
     cfg = env.cfg
     k = int(max(0, min(int(t), int(cfg.horizon) - 1)))
-    try:
-        base = float(np.asarray(env.data.get("base"))[:, k].sum())
-    except Exception:
-        base = 0.0
-    pv = float(env.data.get("pv", np.zeros(cfg.horizon))[k]) if isinstance(getattr(env, "data", None), dict) else 0.0
-    wt = float(getattr(env, "wt_power", np.zeros(cfg.horizon))[k])
-    hvac = _hvac_res._hvac_neutral_baseline_sum(env, k) if bool(cfg.ev_recover_include_hvac_headroom) else 0.0
-    cap = env._grid_import_cap(k) - float(cfg.ev_recover_headroom_reserve)
+    cached = _HEADROOM_BATCH.get(k)
+    if cached is not None:
+        base, pv, wt, hvac, cap = cached
+    else:
+        try:
+            base = float(np.asarray(env.data.get("base"))[:, k].sum())
+        except Exception:
+            base = 0.0
+        pv = float(env.data.get("pv", np.zeros(cfg.horizon))[k]) if isinstance(getattr(env, "data", None), dict) else 0.0
+        wt = float(getattr(env, "wt_power", np.zeros(cfg.horizon))[k])
+        hvac = _hvac_res._hvac_neutral_baseline_sum(env, k) if bool(cfg.ev_recover_include_hvac_headroom) else 0.0
+        cap = env._grid_import_cap(k)
+    cap = cap - float(cfg.ev_recover_headroom_reserve)
     inflexible_import = max(0.0, base + hvac - pv - wt)
     return float(max(0.0, cap - inflexible_import))
 
 
 def _recovery_window(env, t: int) -> RecoveryWindow:
     """每次快照只按车型顺序汇总一次充电容量，每个未来时段只预测一次电网余量。"""
+    global _HEADROOM_BATCH
     cfg = env.cfg
     margin = getattr(cfg, "ev_v2g_recover_margin_effective", 0.005)
     total = headroom = None
@@ -64,8 +141,20 @@ def _recovery_window(env, t: int) -> RecoveryWindow:
         headroom = np.zeros_like(total)
         # 窗外只知道车队预约计划。用最后一个预测时段的可用功率作持久性估计。
         length = cfg.experiment.forecast_stop(t) - t - 1
-        for k in np.flatnonzero(active[:length]):
-            headroom[k] = _ev_grid_headroom(env, t + 1 + int(k))
+        need = np.flatnonzero(active[:length])
+        if need.size:
+            # 逐时段的输入（base/pv/wt/HVAC 中性基线/电网上限）一次性算好，
+            # 逐时段仍走原来的标量算术，数值逐位不变。
+            previous = _HEADROOM_BATCH
+            try:
+                _HEADROOM_BATCH = _headroom_inputs(env, t + 1 + need)
+            except Exception:
+                _HEADROOM_BATCH = {}
+            try:
+                for k in need:
+                    headroom[k] = _ev_grid_headroom(env, t + 1 + int(k))
+            finally:
+                _HEADROOM_BATCH = previous
         if length < total.size:
             headroom[length:] = headroom[length - 1] if active[length - 1] else _ev_grid_headroom(env, t + length)
     return RecoveryWindow(float(cfg.dt), float(env.ev.eta_ch), total, headroom, float(margin))

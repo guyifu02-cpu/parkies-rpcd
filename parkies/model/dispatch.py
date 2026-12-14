@@ -37,12 +37,6 @@ def _prepare_actions(ctx: StepContext, intent: ActionState, res: ResourceState):
         ev_actions, _ = ctx.env.ev_ctrl.project_actions(
             ctx.env, ctx.t, ev_actions, mode=intent.safe_mode, states=res.ev_states_pre
         )
-    if intent.safe_mode == "full":
-        _inflex_now = max(float(res.bs + res.hp.sum() - res.pv - res.wt), 0.0)
-        if _inflex_now > ctx.cfg.grid_peak_ref * 0.8:
-            _ch_max = max(1.0 - (_inflex_now - ctx.cfg.grid_peak_ref * 0.8) / (ctx.cfg.grid_peak_ref * 0.8), 0.0)
-            ev_actions = [min(act, _ch_max) if act > 0 else act for act in ev_actions]
-
     return ev_actions
 
 
@@ -242,10 +236,6 @@ def _execute(
         mu_grid=carbon.mu,
         renewable_score=float(getattr(carbon.carbon_sig, "renewable_score", 0.0)),
     )
-    ctx.env.hvac_virtual_charge_cum += res.hvac_ges_metrics.virtual_charge_energy
-    ctx.env.hvac_virtual_discharge_cum += res.hvac_ges_metrics.virtual_discharge_energy
-    ctx.env.hvac_carbon_shift_cum += res.hvac_ges_metrics.carbon_shift
-
     costs.coord_trim_pen = (
         float(ctx.cfg.coord_trim_penalty_w) * ctx.cfg.dt
         * (
@@ -283,40 +273,14 @@ def _account_charging(ctx: StepContext, res: ResourceState, carbon: CarbonState)
             carbon.mu, renewable_surplus=0.0, renewable_score=float(getattr(carbon.carbon_sig, "renewable_score", 0.0))
         )
         carbon.charge_mu = (_ren_mu * _ren_ch_e + _grid_ch_mu * (_total_storage_ch_e - _ren_ch_e)) / _total_storage_ch_e
-    carbon.ev_avoided_emission = 0.0
-    carbon.ev_charge_mus = []
-    carbon.ev_charge_energies = []
+    # 逐车型更新 EV 储能的碳强度（envelope 的 V2G 碳价值读 ev_mu_bank）。
     for ev_index in range(ctx.env.ev.n_types):
         _e_old = max(float(ctx.env.soc_ev[ev_index]), 0.0)
         _e_ch = max(float(res.ec_pt[ev_index]), 0.0) * ctx.cfg.dt * ctx.env.ev.eta_ch
-        _e_dis = max(float(res.ed_pt[ev_index]), 0.0) * ctx.cfg.dt
-        carbon.ev_avoided_emission += ctx.env.carbon_ledger.avoided_emission(
-            carbon.mu, ctx.env.ev_mu_bank[ev_index], _e_dis
-        )
         if _e_ch > 1e-9:
             ctx.env.ev_mu_bank[ev_index] = ctx.env.carbon_ledger.update_storage_intensity(
                 ctx.env.ev_mu_bank[ev_index], _e_old, _e_ch, carbon.charge_mu
             )
-        carbon.ev_charge_mus.append(carbon.charge_mu if _e_ch > 1e-9 else np.inf)
-        carbon.ev_charge_energies.append(_e_ch)
-    try:
-        _mu_low_now = float(getattr(carbon.carbon_sig, "mu_low", 0.5))
-        _mu_high_now = float(getattr(carbon.carbon_sig, "mu_high", 0.6))
-        _ev_low_ch_now = sum(
-            float(e)
-            for e, m in zip(carbon.ev_charge_energies, carbon.ev_charge_mus)
-            if np.isfinite(m) and float(m) <= _mu_low_now
-        )
-        _ev_ch_now = sum(float(e) for e in carbon.ev_charge_energies)
-        _ev_dis_now = float(np.sum(res.ed_pt) * ctx.cfg.dt)
-        _ev_high_dis_now = _ev_dis_now if float(carbon.mu) >= _mu_high_now else 0.0
-    except Exception:
-        _ev_low_ch_now = _ev_ch_now = _ev_high_dis_now = _ev_dis_now = 0.0
-    ctx.env.ev_low_carbon_charge_cum += float(_ev_low_ch_now)
-    ctx.env.ev_charge_energy_cum_for_ratio += float(_ev_ch_now)
-    ctx.env.ev_high_carbon_discharge_cum += float(_ev_high_dis_now)
-    ctx.env.ev_discharge_energy_cum_for_ratio += float(_ev_dis_now)
-    ctx.env.ev_avoided_emission_cum += float(carbon.ev_avoided_emission)
 
 
 def execute_dispatch(
