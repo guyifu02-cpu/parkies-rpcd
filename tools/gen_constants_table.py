@@ -47,7 +47,7 @@ VARIANT_KEYS = {"dt", "hvac_schedule", "gsaom_hvac_guard_enabled",
 
 # 原先由重复默认赋值隐式放开的实验旋钮，删除重复项后仍允许显式覆盖。
 VARIANT_KEYS.update({
-    "V_fast", "baseline_ev_action_tracking_w", "baseline_ev_user_service_linear_w",
+    "baseline_ev_action_tracking_w", "baseline_ev_user_service_linear_w",
     "baseline_ev_user_service_power_w", "baseline_ev_user_service_w",
     "baseline_ev_v2g_action_tracking_w", "baseline_ev_v2g_service_w", "baseline_instant_carbon_w",
     "baseline_instant_comfort_w", "bes_peak_support_enabled", "carbon_cost_scale", "carbon_mu_high",
@@ -56,7 +56,7 @@ VARIANT_KEYS.update({
     "grid_import_envelope_enabled", "gta_precool_temp", "gta_release_temp",
     "nonurgent_charge_budget_enabled", "renewable_carbon_intensity", "renewable_charge_weight",
     "renewable_curtail_penalty", "renewable_curtail_scale", "renewable_discharge_weight",
-    "renewable_intensity_blend", "storage_carbon_init", "use_grid_queue_in_core",
+    "renewable_intensity_blend", "storage_carbon_init",
 })
 
 

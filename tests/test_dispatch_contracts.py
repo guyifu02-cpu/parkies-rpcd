@@ -11,7 +11,6 @@ from parkies.framework.setup import make_cfg, make_env
 from parkies.model.config import CampusConfig
 from parkies.model.constraints.safety import gsaom_failure_counts
 from parkies.model.coordination.marginal import _estimate_ev_step_power_by_type
-from parkies.model.coordination.signals import components, normalize
 
 
 def vehicle(ref=0.15):
@@ -41,7 +40,7 @@ def test_discharge_estimate_matches_actual_power_and_does_not_mutate():
     before = list(env.ev.soc)
     ch, dis = _estimate_ev_step_power_by_type(env, 0, [-1.], 1.12, .5)
     assert env.ev.soc == before
-    _, _, _, actual_ch, actual_dis = env.ev.step([-1.], 0., 1.12, [4.], 1., .5)
+    _, _, _, actual_ch, actual_dis = env.ev.step([-1.], 1.12, [4.], 1., .5)
     np.testing.assert_allclose(ch, actual_ch)
     np.testing.assert_allclose(dis, actual_dis)
 
@@ -69,7 +68,7 @@ def test_price_is_independent_of_carbon_and_load():
         sig = env.carbon_load.signal(env, 0, price=.38, mu=mu, base_load=load,
                                      hvac_load=0., renewable=10.)
         assert sig.price < sig.price_low
-        assert sig.P == components(sig, 0.).P == normalize(sig)["price_norm"] == 0.
+        assert sig.P == 0.0
         values.append(sig.discharge_score)
     assert values[0] != values[1]
 

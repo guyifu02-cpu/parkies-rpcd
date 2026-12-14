@@ -118,7 +118,7 @@ def constraint_pressure_specs() -> List[Tuple[str, str, float, Dict]]:
     for pct, dt, count_scale, init_delta, quota in ev_axis:
         specs.append(("ev_deadline", f"EVTargetPlus_{pct}pct", dt, dict(
             ev_types=_scale_ev_types(count_scale=count_scale, target_delta=dt, init_delta=init_delta),
-            ev_deadline_queue_gain=170.0, ev_deadline_cost_w=0.08,
+            ev_deadline_queue_gain=170.0,
             carbon_daily_quota=quota, config=f"EVTargetPlus_{pct}pct"
         )))
 

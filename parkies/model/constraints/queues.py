@@ -4,7 +4,7 @@
 --------
 1. **核心三类**（论文 §4.3.1）:bes / ev_deadline / carbon
    它们进入奖励漂移、状态观测与协调器影子价。
-2. **诊断四类**:ev_demand / grid / peak / subsidy
+2. **诊断三类**:ev_demand / grid / peak（只进指标/诊断；仅 grid 仍进观测）
    只进状态与诊断量，不进漂移。
 3. 每个队列的统一形式:q ← max(0, η·q + a − ε)
    其中 a 是本步"到达压力"，ε 是允许松弛。
@@ -55,27 +55,22 @@ class QueueSpec:
 CORE_QUEUES = ("bes", "ev_deadline", "carbon")
 
 #: 只进状态与诊断的四条队列
-DIAG_QUEUES = ("ev_demand", "grid", "peak", "subsidy")
+DIAG_QUEUES = ("ev_demand", "grid", "peak")
 
 #: 已被硬投影保证、因而不再设虚拟队列的约束（字段保留为恒 0 占位）
 REMOVED_QUEUES = ("comfort",)
 
 
 #: 状态观测里各队列的归一化尺度（集中定义，避免魔数散落）
+#: 只保留真正进入观测的队列尺度；ev_demand / peak 只作指标与诊断列，
+#: 不再进观测，对应尺度一并删除。
 QUEUE_OBS_NORM = {
     "bes": 120.0,           # q_bes / 120
-    "carbon_state": 50.0,   # 碳因子特征
     "carbon_queue": 200.0,  # 碳队列积压
     "ev_deadline": 50.0,
-    "ev_demand": 100.0,
     "grid": 50.0,
-    "peak": 100.0,
-    "subsidy": 20.0,
 }
 
-#: 补贴诊断队列的尺度与松弛（只进状态与诊断，不进漂移）
-_SUBSIDY_QUEUE_SCALE = 10.0
-_SUBSIDY_QUEUE_EPS = 0.5
 #: 电网诊断队列里基荷的下限，避免除以过小的基荷
 _GRID_QUEUE_BASE_FLOOR = 50.0
 
@@ -105,7 +100,6 @@ class LyapunovQueues:
         self.bes = 0.0
         self.grid = 0.0
         self.peak = 0.0
-        self.subsidy = 0.0
         self.carbon = 0.0
         if bool(self.cfg.lyapunov_enabled):
             # 碳队列的暖启动：给早期策略一点预期压力，不改变结算口径。
@@ -124,31 +118,15 @@ class LyapunovQueues:
             "ev_deadline": list(self.ev_deadline),
         }
 
-    # ------------------------------------------------------------------
-    # 只读视图
-    # ------------------------------------------------------------------
-    def shadow_prices(self) -> Dict[str, float]:
-        """四类核心队列的归一化影子价格（上限 3.0），供协调器共用。"""
-        cfg = self.cfg
-        qC = min(float(self.carbon) / max(float(cfg.coord_qc_norm), 1.0), 3.0)
-        qB = min(float(self.bes) / max(float(cfg.coord_qb_norm), 1.0), 3.0)
-        qE_vals = np.asarray(self.ev_deadline, dtype=float).reshape(-1)
-        qE = (min(float(np.mean(qE_vals)) / max(float(cfg.coord_qev_norm), 1.0), 3.0)
-              if qE_vals.size else 0.0)
-        # qT 恒为 0：舒适队列已删除（舒适带由 GSAOM 每步投影保证），该约束
-        # 不再有影子价；键名保留是因为 coordination/signals.py 直接取它。
-        return {"qC": qC, "qT": 0.0, "qB": qB, "qE": qE}
-
-
     def drift(self, prev, *, cfg, n_ev_types: int, ev_deadline_norm_mean: float,
               hvac_arrival, bes_pressure: float, bes_eps_eff: float,
-              em: float, carbon_queue_quota: float, inflex_gb: float, bs: float,
-              carbon_load) -> dict:
+              em: float, carbon_queue_quota: float, carbon_load) -> dict:
         """一步 Lyapunov 漂移（自 phases._phase_11 逐字迁出）。
 
         每项 = 上一步队列 q(t) × 本步净到达 (a − ε)，再乘 V_* 权重与资源尺度。
-        核心三项与 CORE_QUEUES 一一对应；电网/峰值仅在 use_grid_queue_in_core 时计入。
-        舒适漂移已删除：舒适带由安全层 GSAOM 每步即时投影保证。
+        核心三项与 CORE_QUEUES 一一对应。舒适漂移已删除（舒适带由安全层 GSAOM
+        每步即时投影保证）；电网/峰值队列漂移扩展已删除（两个队列仍作为诊断/状态特征，
+        不再进入漂移）。
         """
         drift_scale = cfg.drift_scale
 
@@ -171,44 +149,29 @@ class LyapunovQueues:
         dca = (cfg.V_slow * cfg.queue_drift_carbon_scale
                * carbon_load.drift_term(prev["carbon"], em, carbon_queue_quota))
 
-        # ---- ⑤ 可选：电网 / 峰值 ----
-        dg = 0.0
-        dpeak = 0.0
-        _grid_in_core = bool(cfg.use_grid_queue_in_core)
-        if _grid_in_core:
-            dg = cfg.V_fast * 0.1 * prev["grid"] * ((inflex_gb - max(bs, 50.0)) / max(cfg.grid_queue_norm, 1))
-            dpeak = (cfg.V_fast * 0.1 * prev["peak"]
-                     * (max(inflex_gb - cfg.grid_peak_ref, 0) - cfg.peak_queue_eps)
-                     / max(cfg.grid_queue_norm, 1))
-
-        # ---- 汇总：核心四项 +（可选）电网/峰值 ----
+        # ---- 汇总：三项跨时段漂移（舒适恒 0） ----
         # 碳到达量已经是每步 kg。其余压力按小时积分。
         dcomfort *= cfg.dt
         dbes *= cfg.dt
         dev *= cfg.dt
-        dg *= cfg.dt
-        dpeak *= cfg.dt
         _qv_core = np.array([dcomfort, dbes, dev, dca], dtype=float)
         d_coupled = float(_qv_core.sum())
-        if _grid_in_core:
-            d_coupled += float(dg + dpeak)
 
         return {"dcomfort": dcomfort, "dbes": dbes, "dev": dev, "dca": dca,
-                "dg": dg, "dpeak": dpeak, "d_coupled": d_coupled,
-                "drift_scale": drift_scale}
+                "d_coupled": d_coupled, "drift_scale": drift_scale}
 
 
     # ------------------------------------------------------------------
     # 更新（自 phases._phase_8 逐字迁出）
     # ------------------------------------------------------------------
     def update(self, env, t: int, *, cv, be: float, em: float, carbon_sig,
-               subsidy_level: float, ed: float, bs: float, hp, pv: float, wt: float,
+               ed: float, bs: float, hp, pv: float, wt: float,
                gb: float, ec_pt, ed_pt, cum_quota_after: float,
                carbon_quota_t: float) -> dict:
         """更新四类核心队列与四条诊断队列，并返回本步的压力中间量。
 
-        统一形式 q ← max(0, η·q + a − ε)；返回的字段供奖励（dissat）、
-        漂移（hvac_arrival / bes_pressure / ev_deadline_norm_mean 等）继续使用。
+        统一形式 q ← max(0, η·q + a − ε)；返回的字段供奖励与漂移继续使用
+        （bes_pressure / ev_deadline_norm_mean / 各类诊断量）。
         """
         cfg = env.cfg
         # ==================== ① 碳预算队列 ====================
@@ -252,13 +215,11 @@ class LyapunovQueues:
         for i, st in enumerate(_ev_states_post):
             # 主队列：只有"剩余可恢复能力不足"时才上升。
             self.ev_deadline[i] = env.ev_ctrl.deadline_queue_next(self.ev_deadline[i], st)
-            # 诊断队列：EV 欠额，仅用于 dissat 惩罚项。
+            # 诊断队列：EV 欠额，只进观测与诊断（不进漂移、不进奖励）。
             ev_sr_i = ec_pt[i] * cfg.dt + 0.5 * ed_pt[i] * cfg.dt
             _arr_base = cfg.ev_queue_arrival_base * cfg.dt
             self.ev_demand[i] = max(self.ev_demand[i] - ev_sr_i + _arr_base, 0.0)
         _ev_deadline_norm_mean = env.ev_ctrl.deadline_norm_mean(_ev_states_post)
-        dissat = cfg.ev_dissat_w * sum(
-            0.1 * np.log(1 + max(q, 0)) for q in self.ev_demand if q > 0)
 
         # ==================== ④ HVAC 舒适队列（已删除）====================
         # [spec:comfort] 口径 = step_comfort_violation(temp, 工作带)；
@@ -277,9 +238,6 @@ class LyapunovQueues:
             _hvac_queue_pressure = np.zeros(nq, dtype=float)
 
         # ==================== ⑤ 诊断队列（不进漂移）====================
-        subsidy_cost_total = subsidy_level * ed * cfg.dt
-        self.subsidy = max(self.subsidy + subsidy_cost_total / _SUBSIDY_QUEUE_SCALE
-                           - _SUBSIDY_QUEUE_EPS * cfg.dt, 0.0)
         inflex_gb = max(float(bs + hp.sum() - pv - wt), 0.0)
         _gn = max(float(cfg.grid_queue_norm), 1.0)
         self.grid = max(self.grid + inflex_gb * cfg.dt / _gn - max(bs, _GRID_QUEUE_BASE_FLOOR) * cfg.dt / _gn, 0.0)
@@ -321,6 +279,5 @@ class LyapunovQueues:
             "ev_departure_gap_now": ev_departure_gap_now,
             "carbon_queue_quota": carbon_queue_quota_t,
             "em_norm": em_norm,
-            "dissat": dissat,
             "inflex_gb": inflex_gb,
         }

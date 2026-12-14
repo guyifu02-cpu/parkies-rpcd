@@ -539,7 +539,7 @@ def test_ev_fleet_step_and_power_estimate_respect_physical_limits(env):
 
     # 充电极值：ec = min(ch_max, 剩余空间折算)。
     soc_new, ec, ed, ec_pt, ed_pt = fleet.step(
-        [1.0] * fleet.n_types, 0.0, 1.12, drive, dt, 0.5)
+        [1.0] * fleet.n_types, 1.12, drive, dt, 0.5)
     for i in range(fleet.n_types):
         room = max((fleet.soc_max[i] - soc0[i]) / max(fleet.eta_ch * dt, 1e-6), 0.0)
         assert ec_pt[i] == pytest.approx(min(fleet.ch_max[i], room), abs=1e-9)
@@ -552,7 +552,7 @@ def test_ev_fleet_step_and_power_estimate_respect_physical_limits(env):
     # 放电极值：放电量 <= 扣掉行驶能耗后的可交付量，SOC 不低于硬下限。
     fleet.soc = list(soc0)
     soc_new2, ec2, ed2, ec_pt2, ed_pt2 = fleet.step(
-        [-1.0] * fleet.n_types, 0.0, 1.12, drive, dt, 0.5)
+        [-1.0] * fleet.n_types, 1.12, drive, dt, 0.5)
     for i in range(fleet.n_types):
         available = max(0.0, soc0[i] - drive[i] - fleet.min_kwh_by_type[i])
         assert ed_pt2[i] <= available * fleet.eta_dis / max(dt, 1e-9) + 1e-9
@@ -573,14 +573,11 @@ def test_ev_fleet_step_and_power_estimate_respect_physical_limits(env):
 # ===========================================================================
 # 4. 虚拟队列（parkies/model/constraints/queues.py）
 # ===========================================================================
-def test_queues_reset_snapshot_and_shadow_prices(env):
-    """队列复位、快照隔离与影子价口径必须一致。
+def test_queues_reset_and_snapshot(env):
+    """队列复位、快照隔离必须一致；影子价层已删除（协调器不再消费队列积压）。
 
-    防的回归：(a) episode 间队列残留；(b) snapshot 返回视图导致漂移用到被改写的 q；
-    (c) 影子价归一化/上限（3.0）漂移，或空 EV 队列时除零。
-
-    舒适队列已删除（舒适带由 GSAOM 每步投影保证）：comfort 只剩恒 0 占位，
-    影子价 qT 恒为 0，不再进入观测、漂移与协调器排序。
+    防的回归：(a) episode 间队列残留；(b) snapshot 返回视图导致漂移用到被改写的 q。
+    舒适队列已删除（舒适带由 GSAOM 每步投影保证）：comfort 只剩恒 0 占位。
     """
     from parkies.model.constraints.queues import LyapunovQueues
 
@@ -588,11 +585,13 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
     e.reset()
     q = e.queues
     q.comfort = np.array([5.0, 6.0, 7.0])
-    q.bes, q.carbon, q.grid, q.peak, q.subsidy = 8.0, 9.0, 1.0, 2.0, 3.0
+    q.bes, q.carbon, q.grid, q.peak = 8.0, 9.0, 1.0, 2.0
     q.ev_deadline = [4.0, 5.0]
     q.ev_demand = [6.0]
     snap = q.snapshot()
     assert "comfort" not in snap, "快照只保留跨时段累积队列"
+    assert "subsidy" not in snap and not hasattr(q, "subsidy"), "补贴队列已整体删除"
+    assert not hasattr(q, "shadow_prices"), "影子价层已删除：协调器不再消费队列积压"
     snap["ev_deadline"][0] = 999.0
     assert q.ev_deadline[0] == 4.0, "snapshot 必须返回副本，不能是队列视图"
     assert isinstance(snap["bes"], float) and snap["bes"] == 8.0
@@ -600,7 +599,7 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
     # 复位：按新的 n_clusters / n_ev_types 重建，全部归零。
     q.reset(n_clusters=2, n_ev_types=3)
     assert q.comfort.shape == (2,) and np.all(q.comfort == 0.0)
-    for name in ("bes", "carbon", "grid", "peak", "subsidy"):
+    for name in ("bes", "carbon", "grid", "peak"):
         assert float(getattr(q, name)) == 0.0, f"{name} 复位后应为 0"
     assert q.ev_deadline == [0.0, 0.0, 0.0]
     assert q.ev_demand == [0.0, 0.0, 0.0]
@@ -618,27 +617,6 @@ def test_queues_reset_snapshot_and_shadow_prices(env):
     q_off = LyapunovQueues(cfg_off)
     q_off.reset(n_clusters=1, n_ev_types=0)
     assert q_off.carbon == 0.0
-
-    # 影子价口径：min(均值/尺度, 3.0)，各分量各自独立。
-    q.reset(n_clusters=3, n_ev_types=4)
-    q.comfort = np.array([40.0, 0.0, 10.0])
-    q.bes, q.carbon = 160.0, 1000.0
-    q.ev_deadline = [80.0, 40.0, 0.0, 0.0]
-    sp = q.shadow_prices()
-    assert sp["qC"] == pytest.approx(min(1000.0 / float(cfg.coord_qc_norm), 3.0))
-    assert sp["qT"] == 0.0, "舒适队列已删除，影子价 qT 必须恒为 0"
-    assert sp["qB"] == pytest.approx(min(160.0 / float(cfg.coord_qb_norm), 3.0))
-    assert sp["qE"] == pytest.approx(min(30.0 / float(cfg.coord_qev_norm), 3.0))
-    # 上限 3.0：任意大积压都不得越界（qT 不在此列，它已不是队列）。
-    q.comfort = np.full(3, 1e6)
-    q.bes = q.carbon = 1e6
-    q.ev_deadline = [1e6] * 4
-    sp_cap = q.shadow_prices()
-    assert all(sp_cap[k] == pytest.approx(3.0) for k in ("qC", "qB", "qE"))
-    assert sp_cap["qT"] == 0.0
-    # 空 EV 车型列表：qE 必须为 0 而不是除零/NaN。
-    q.ev_deadline = []
-    assert q.shadow_prices()["qE"] == 0.0
 
 
 def test_queue_update_formula_nonnegative(env):
@@ -662,7 +640,7 @@ def test_queue_update_formula_nonnegative(env):
     zeros_ev = np.zeros(e.ev.n_types, dtype=float)
 
     out = e.queues.update(
-        e, t, cv=cv, be=0.0, em=0.0, carbon_sig=sig, subsidy_level=0.0,
+        e, t, cv=cv, be=0.0, em=0.0, carbon_sig=sig,
         ed=0.0, bs=bs, hp=hp, pv=pv, wt=wt, gb=bs,
         ec_pt=zeros_ev, ed_pt=zeros_ev, cum_quota_after=500.0, carbon_quota_t=500.0)
     # 舒适队列已删除（舒适带由 GSAOM 每步投影保证），字段保留为恒 0 占位。
@@ -673,21 +651,20 @@ def test_queue_update_formula_nonnegative(env):
     assert e.queues.carbon == pytest.approx(0.0)
     assert e.cum_carbon_quota == pytest.approx(500.0)
     assert out["em_norm"] == pytest.approx(0.0)
-    for name in ("comfort", "bes", "carbon", "grid", "peak", "subsidy"):
+    for name in ("comfort", "bes", "carbon", "grid", "peak"):
         values = np.asarray(getattr(e.queues, name), dtype=float)
         assert np.all(values >= 0.0), f"{name} 队列出现负值"
 
     # 第二步：排放超配额 100 => 碳队列 = max(0, η·q_prev + em − quota)。
     out2 = e.queues.update(
-        e, t, cv=cv, be=0.0, em=600.0, carbon_sig=sig, subsidy_level=1.0,
+        e, t, cv=cv, be=0.0, em=600.0, carbon_sig=sig,
         ed=10.0, bs=bs, hp=hp, pv=pv, wt=wt, gb=bs + 10.0,
         ec_pt=zeros_ev, ed_pt=zeros_ev, cum_quota_after=1000.0, carbon_quota_t=500.0)
     expected_carbon = max(0.0, float(cfg.carbon_queue_decay) * 0.0
                           + 600.0 - float(out2["carbon_queue_quota"]))
     assert e.queues.carbon == pytest.approx(expected_carbon)
     assert e.queues.carbon > 0.0
-    # 诊断队列同样非负；补贴队列按 1 元/kWh·10kW·1h/10 − 0.5 = 0.5 上升。
-    assert e.queues.subsidy == pytest.approx(0.5)
+    # 诊断队列同样非负（补贴队列已随补贴机制删除）。
     assert e.queues.grid >= 0.0 and e.queues.peak >= 0.0
     assert e.cum_carbon_quota == pytest.approx(1000.0)
 
@@ -717,58 +694,46 @@ def test_drift_signs_aggregation_and_queue_scaling(env):
 
     防的回归：(a) 碳预算有余量时 dca 为正（漂移符号反了会奖励超排）；
     (b) d_coupled 与各分量重复/漏加；(c) 漂移不乘上一步队列（常数项）。
+    电网/峰值队列漂移扩展已删除（两个队列现在只作为诊断/观测特征）。
     """
     cfg, e = env
     e.reset()
     # 舒适队列已删除：快照只剩跨时段累积队列。
     prev = {"bes": 0.0, "carbon": 0.0, "grid": 0.0,
             "peak": 0.0, "ev_deadline": [0.0, 0.0, 0.0, 0.0]}
-    cfg_nogrid = copy.copy(cfg)
-    cfg_nogrid.use_grid_queue_in_core = False
     common = dict(n_ev_types=4, ev_deadline_norm_mean=0.02,
                   hvac_arrival=np.array([5.0, 0.0, 1.0]),
                   bes_pressure=0.5, bes_eps_eff=0.02,
                   em=300.0, carbon_queue_quota=500.0,
-                  inflex_gb=100.0, bs=600.0, carbon_load=e.carbon_load)
+                  carbon_load=e.carbon_load)
     # 全零队列 => 所有漂移项必须为 0（漂移是 q·(a−ε)，不能有常数项）。
-    drift_zero = e.queues.drift(prev, cfg=cfg_nogrid, **common)
-    for key in ("dcomfort", "dbes", "dev", "dca", "dg", "dpeak", "d_coupled"):
+    drift_zero = e.queues.drift(prev, cfg=cfg, **common)
+    for key in ("dcomfort", "dbes", "dev", "dca", "d_coupled"):
         assert drift_zero[key] == pytest.approx(0.0, abs=1e-12), f"{key} 不应有常数项"
+    assert "dg" not in drift_zero and "dpeak" not in drift_zero, "电网/峰值漂移扩展已删除"
 
     prev2 = dict(prev)
     prev2["bes"] = 80.0
     prev2["carbon"] = 100.0
-    drift = e.queues.drift(prev2, cfg=cfg_nogrid, **common)
+    drift = e.queues.drift(prev2, cfg=cfg, **common)
     # 舒适漂移已删除：舒适带由安全层 GSAOM 每步投影保证，不再有虚拟队列。
     assert drift["dcomfort"] == 0.0, "舒适队列删除后不得再有舒适漂移分量"
     assert drift["dca"] < 0.0, "排放低于配额（预算有余量）时碳漂移必须为负"
-    assert drift["dg"] == 0.0 and drift["dpeak"] == 0.0
     assert drift["d_coupled"] == pytest.approx(
         sum(drift[k] for k in ("dcomfort", "dbes", "dev", "dca")), abs=1e-9)
     # 超配额时碳漂移符号必须翻转。
     over = dict(common)
     over["em"] = 700.0
-    drift_over = e.queues.drift(prev2, cfg=cfg_nogrid, **over)
+    drift_over = e.queues.drift(prev2, cfg=cfg, **over)
     assert drift_over["dca"] > 0.0
     assert drift_over["dca"] == pytest.approx(-drift["dca"], abs=1e-9)
     # 漂移必须线性于上一步队列：队列翻倍 => 漂移翻倍。
     prev3 = dict(prev2)
     prev3["bes"] = 160.0
     prev3["carbon"] = 200.0
-    drift3 = e.queues.drift(prev3, cfg=cfg_nogrid, **common)
+    drift3 = e.queues.drift(prev3, cfg=cfg, **common)
     assert drift3["dbes"] == pytest.approx(2.0 * drift["dbes"], abs=1e-9)
     assert drift3["dca"] == pytest.approx(2.0 * drift["dca"], abs=1e-9)
-    # 电网/峰值队列进核心时，聚合必须把 dg+dpeak 也加上。
-    cfg_grid = copy.copy(cfg)
-    cfg_grid.use_grid_queue_in_core = True
-    prev_grid = dict(prev2)
-    prev_grid["grid"] = 10.0
-    prev_grid["peak"] = 20.0
-    drift_grid = e.queues.drift(prev_grid, cfg=cfg_grid, **common)
-    assert drift_grid["dg"] != 0.0 and drift_grid["dpeak"] != 0.0
-    assert drift_grid["d_coupled"] == pytest.approx(
-        sum(drift_grid[k] for k in ("dcomfort", "dbes", "dev", "dca", "dg", "dpeak")),
-        abs=1e-9)
 
 
 # ===========================================================================
@@ -863,64 +828,15 @@ def test_rpcd_renewable_absorption_balance(env, renewable, expect_surplus):
         assert sig.low_renewable is True
 
 
-def test_components_and_normalize_are_consistent(env):
-    """RPCD 四分量与 normalize 的映射必须与 RPCDSignals 的属性同源。
+def test_coordinator_ignores_queue_backlog(env):
+    """协调器不再消费队列影子价：同一预算下改队列积压不得改变分配结果。
 
-    防的回归：协调器用的两套归一化实现漂移（C/D 一处改了另一处没改），
-    或 qE=0/None 时 D 分量缺失。
+    旧实现里协调器排序会吃 qB/qC/qE 影子价（build_signals → 候选打分）；
+    W3 之后只剩"紧迫度 × 预算份额"，本用例锁住这条契约。
+    净负荷物理平衡 p_net0 仍由 bs/hp/ev_must/pv/wt 决定，与队列无关。
     """
-    from parkies.model.coordination.signals import components, normalize
-
-    cfg, e = env
-    e.reset()
-    t = 10
-    d = e.data
-    sig = e.carbon_load.signal(
-        e, t, price=0.7, mu=0.5, base_load=float(d["base"][:, t].sum()),
-        hvac_load=0.0, renewable=0.0)
-    comp = components(sig, 1.5)
-    assert comp.R == pytest.approx(float(sig.R))
-    assert comp.P == pytest.approx(float(sig.P))
-    assert comp.C == pytest.approx(float(sig.C))
-    assert comp.D == pytest.approx(0.5)
-    # D = clip(qE,0,3)/3：边界必须饱和。
-    assert components(sig, 0.0).D == pytest.approx(0.0)
-    assert components(sig, 3.0).D == pytest.approx(1.0)
-    assert components(sig, 99.0).D == pytest.approx(1.0)
-    assert components(sig, -5.0).D == pytest.approx(0.0)
-    # None 信号：R/P=0、C 取中性 0.5（不是 0，避免"无碳信息=最干净"）。
-    none_comp = components(None, 0.0)
-    assert none_comp.R == 0.0 and none_comp.P == 0.0
-    assert none_comp.C == pytest.approx(0.5)
-    assert none_comp.lowcarbon == pytest.approx(0.5)
-    assert none_comp.highcarbon == pytest.approx(0.5)
-
-    norm = normalize(sig)
-    assert norm["mu_norm"] == pytest.approx(float(sig.C))
-    assert norm["price_norm"] == pytest.approx(min(max(float(sig.P), 0.0), 1.5))
-    assert norm["charge_score"] == pytest.approx(float(sig.charge_score))
-    assert norm["discharge_score"] == pytest.approx(float(sig.discharge_score))
-    assert norm["renewable_score"] == pytest.approx(float(sig.renewable_score))
-    assert norm["lowcarbon"] == pytest.approx(max(0.0, 1.0 - float(sig.C)))
-    assert norm["highcarbon"] == pytest.approx(max(0.0, float(sig.C)))
-    for key, attr in (("high_ren", "high_renewable"), ("low_carbon", "low_carbon"),
-                      ("high_carbon", "high_carbon"), ("high_price", "high_price"),
-                      ("low_ren", "low_renewable")):
-        assert norm[key] is bool(getattr(sig, attr))
-    # None 信号的规范值：C=0.5，其余为 0/False（不得抛异常）。
-    norm_none = normalize(None)
-    assert norm_none["mu_norm"] == pytest.approx(0.5)
-    assert norm_none["lowcarbon"] == pytest.approx(0.5)
-    assert norm_none["high_ren"] is False
-
-
-def test_build_signals_power_balance_conservation(env):
-    """协调信号的净负荷必须等于"基荷+HVAC+EV 必须充电−风光"，富余/缺电互斥。
-
-    防的回归：p_net0 漏掉 EV 必须充电项、surplus/scarcity 同时为正、
-    或信号里的队列影子价与 queues.shadow_prices() 不同源。
-    """
-    from parkies.model.coordination.signals import build_signals
+    from parkies.model.coordination import marginal as M
+    from parkies.model.resources import hvac as H
 
     cfg, e = env
     e.reset()
@@ -929,30 +845,32 @@ def test_build_signals_power_balance_conservation(env):
     bs = float(d["base"][:, t].sum())
     pv = float(d["pv"][t])
     wt = float(e.wt_power[t])
-    from parkies.model.resources import hvac as H
-
     tmin, tmax = H.comfort_bounds(e, t)
     hp = np.asarray(H.comfort_neutral_baseline_power(e, t, np.asarray(tmin), np.asarray(tmax)))
     mu = float(e._grid_mu(t, pv, wt, bs + 1.0))
     sig = e.carbon_load.signal(e, t, price=float(d["price"][t]), mu=mu,
-                               base_load=bs, hvac_load=float(hp.sum()),
-                               renewable=pv + wt)
-    envlp = e.ges_env.compute(e, t, hp, signal=sig)
-    coord = build_signals(e, sig, bs=bs, hp=hp, pv=pv, wt=wt, envlp=envlp)
-    expected_pnet = float(bs + np.sum(hp) + envlp.ev_must_ch_total - pv - wt)
-    assert coord.p_net0 == pytest.approx(expected_pnet, abs=1e-9)
-    cap_scale = max(float(cfg.grid_contract_cap), 1.0)
-    assert coord.surplus == pytest.approx(min(max(-coord.p_net0 / cap_scale, 0.0), 1.0))
-    assert coord.scarcity == pytest.approx(min(max(coord.p_net0 / cap_scale, 0.0), 1.0))
-    assert coord.surplus * coord.scarcity == pytest.approx(0.0)
-    # 影子价必须与队列只读视图一致（不能有第二套尺度）。
-    qp = e.queues.shadow_prices()
-    assert coord.qC == pytest.approx(qp["qC"])
-    assert coord.qT == pytest.approx(qp["qT"])
-    assert coord.qB == pytest.approx(qp["qB"])
-    assert coord.qE == pytest.approx(qp["qE"])
-    assert coord.qT_arr.shape == e.queues.comfort.shape
-    assert coord.qE_arr.shape == (e.ev.n_types,)
+                               base_load=bs, hvac_load=float(hp.sum()), renewable=pv + wt)
+    intent = {"hvac_ch": 0.3, "hvac_dis": 0.0, "bes_ch": 0.4, "bes_dis": 0.0,
+              "ev_flex": 0.3, "ev_v2g": 0.2}
+    e._aggregate_resource_intent = dict(intent)
+
+    def run():
+        out = M.marginal_algorithm(
+            e, t, bs, hp, pv, wt, 0.0, 0.0, [0.0] * e.ev.n_types,
+            signal=sig, hvac_enabled=True, comfort_on=True, hvac_min=0.0,
+            intent=dict(intent),
+        )
+        return np.asarray(out[0], dtype=float), float(out[1]), float(out[2]), [float(x) for x in out[3]]
+
+    e.queues.bes, e.queues.carbon = 0.0, 0.0
+    e.queues.ev_deadline = [0.0] * e.ev.n_types
+    base = run()
+    e.queues.bes, e.queues.carbon = 500.0, 900.0
+    e.queues.ev_deadline = [40.0] * e.ev.n_types
+    altered = run()
+    for x, y in zip(base, altered):
+        np.testing.assert_allclose(x, y, atol=1e-12)
+    assert not hasattr(e.queues, "shadow_prices"), "影子价只读视图应已删除"
 
 
 # ===========================================================================
@@ -1423,15 +1341,15 @@ def test_step_drift_components_match_info(env):
     a = np.zeros(int(cfg.action_dim), dtype=float)
     _obs, reward, _done, info = e.step(a)
     dcomp = np.asarray(info["d_components"], dtype=float)
-    assert dcomp.shape == (6,)
+    assert dcomp.shape == (4,), "电网/峰值漂移扩展已删除，d_components 只剩 4 项"
     assert np.all(np.isfinite(dcomp))
-    assert float(info["d_coupled"]) == pytest.approx(float(np.sum(dcomp[:4])), abs=1e-6), (
-        "默认配置下电网/峰值队列不进核心，d_coupled 必须等于前四项之和")
+    assert float(info["d_coupled"]) == pytest.approx(float(np.sum(dcomp)), abs=1e-6), (
+        "d_coupled 必须等于四项漂移之和")
     assert reward == pytest.approx(float(info["reward"]))
     assert np.isfinite(reward)
     # 所有队列（核心+诊断）都必须非负。
     assert np.all(np.asarray(info["q_hvac"], dtype=float) >= 0.0)
-    for key in ("q_soc", "q_carbon", "q_peak", "q_grid", "q_subsidy"):
+    for key in ("q_soc", "q_carbon", "q_peak", "q_grid"):
         assert float(info[key]) >= 0.0, f"{key} 出现负值"
     assert np.all(np.asarray(info["q_ev_deadline"], dtype=float) >= 0.0)
     assert np.all(np.asarray(info["q_ev_demand"], dtype=float) >= 0.0)

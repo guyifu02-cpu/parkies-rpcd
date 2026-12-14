@@ -35,7 +35,6 @@ def e1_medium_conflict_overrides(
             ("logistic", 28, 80, 22, 15, 0.57, 0.56, 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
         ),
         ev_deadline_queue_gain=150.0,
-        ev_deadline_cost_w=0.06,
 
         use_external_carbon_factor=True,
         external_mu_base=0.56,
@@ -85,7 +84,6 @@ def normal_base_overrides(scenario_seed: int = 2024) -> Dict:
         bes_soc_ref=500.0,
         bes_p_max=300.0,
         ev_enabled=True,
-        ev_deadline_cost_w=0.04,
         ev_deadline_queue_eps=0.0015,
         ev_deadline_queue_gain=125.0,
         ev_deadline_queue_decay=0.68,

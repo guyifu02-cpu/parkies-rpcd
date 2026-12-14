@@ -82,8 +82,8 @@ class HeterogeneousEVFleet:
         z = t[9] * price_diff + t[10] * soc_r + t[11] + t[13] * (mu - 0.5)
         return 1.0 / (1.0 + np.exp(-z))
 
-    def step(self, actions, subsidy, price, drive_energy, dt, mu=0.5):
-        result = self.preview(actions, subsidy, price, drive_energy, dt, mu, self.soc)
+    def step(self, actions, price, drive_energy, dt, mu=0.5):
+        result = self.preview(actions, price, drive_energy, dt, mu, self.soc)
         self.soc = result[0].tolist()
         return result
 
@@ -97,7 +97,7 @@ class HeterogeneousEVFleet:
             discharge = 0.
         return charge, discharge
 
-    def preview(self, actions, subsidy, price, drive_energy, dt, mu, soc):
+    def preview(self, actions, price, drive_energy, dt, mu, soc):
         """按车型计算下一步电量与实际充放电功率，不改写车队状态。"""
         drive = np.asarray(drive_energy, dtype=float).reshape(-1)
         if drive.size == 1:
@@ -114,8 +114,7 @@ class HeterogeneousEVFleet:
             else:
                 request = min(-actions[i] * self.dis_max[i], dis_max)
                 willingness = self.sigmoid(typ, price - 0.38, soc[i] / self.cap_by_type[i], mu)
-                incentive = 1.0 + typ[12] * max(subsidy, 0.) / max(price, 0.01)
-                discharge[i] = request * max(0., min(1., willingness * incentive))
+                discharge[i] = request * max(0., min(1., willingness))
             energy = soc[i] + self.eta_ch * charge[i] * dt - discharge[i] * dt / self.eta_dis - drive[i]
             next_soc[i] = max(self.soc_min[i], min(self.soc_max[i], energy))
         return next_soc, float(charge.sum()), float(discharge.sum()), charge, discharge

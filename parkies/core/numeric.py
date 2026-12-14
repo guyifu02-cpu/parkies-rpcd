@@ -54,17 +54,6 @@ def to_float_or_none(x: Any) -> float | None:
         return None
 
 
-def first_value(row: Mapping[str, Any], *keys: str, default: Any = None) -> Any:
-    """按顺序取第一个既不是 None、也不是空串的值（不转 float）。"""
-    for k in keys:
-        if k in row:
-            v = row.get(k)
-            if v is None or (isinstance(v, str) and v == ""):
-                continue
-            return v
-    return default
-
-
 def row_num(row: Mapping[str, Any], *keys: str, default: float = 0.0,
             strict: bool = False) -> float:
     """行内多别名取数（``_num`` / ``fnum`` 的唯一实现）。
@@ -159,8 +148,3 @@ def profiles(env):
     wt = np.asarray(getattr(env, "wt_power", np.zeros_like(pv)), dtype=float)
     n = min(len(pv), len(wt), len(base_sum))
     return pv[:n], wt[:n], base_sum[:n]
-
-def finite_mean(values, default: float = 0.0) -> float:
-    """Mean over finite scalars only."""
-    valid = [v for x in values if math.isfinite(v := to_float(x, np.nan))]
-    return float(np.mean(valid)) if valid else float(default)

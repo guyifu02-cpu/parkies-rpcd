@@ -18,7 +18,6 @@ from parkies.model.physics import feasible as _feasible
 from parkies.model.resources import bes as _bes_res
 from parkies.model.resources import ev as _ev_res
 from parkies.model.resources import hvac as _hvac_res
-from parkies.model.coordination.signals import build_signals as _build_signals
 
 
 class CandidateCollector:
@@ -47,7 +46,7 @@ class CandidateCollector:
 # ======================================================================
 # 动作 → 功率换算（原 model/coordinator.py，已并入协调层）
 # ======================================================================
-def _estimate_ev_step_power_by_type(env, t: int, ev_actions, price: float, mu: float, subsidy: float = 0.0):
+def _estimate_ev_step_power_by_type(env, t: int, ev_actions, price: float, mu: float):
     """Estimate EV charge/discharge kW before EVFleet.step().
 
     Phase2A uses this estimate only for the carbon remaining-budget guard
@@ -55,7 +54,7 @@ def _estimate_ev_step_power_by_type(env, t: int, ev_actions, price: float, mu: f
     EVFleet.step().
     """
     drive = env.ev_drive_by_type[:, t] if hasattr(env, "ev_drive_by_type") else env.ev_drive[t]
-    return env.ev.preview(ev_actions, subsidy, price, drive, env.cfg.dt, mu, env.soc_ev)[3:]
+    return env.ev.preview(ev_actions, price, drive, env.cfg.dt, mu, env.soc_ev)[3:]
 
 
 def _allocate_ev(i, charge, used, states, actions, ch, dis, must, diag):
@@ -201,12 +200,8 @@ def _initial_diagnostics(envlp, intent):
         "ges_ev_must_ch": float(envlp.ev_must_ch_total),
         "ges_ev_flex_ch_max": float(envlp.ev_flex_ch_max),
         "ges_ev_dis_max": float(envlp.ev_dis_max),
-        "ges_ev_deadline_pressure": float(envlp.ev_deadline_pressure_mean),
-        "ges_ev_recoverability_pressure": float(envlp.ev_recoverability_pressure_mean),
         "ges_ev_soft_pressure": float(getattr(envlp, "ev_soft_pressure_mean", 0.0)),
         "ges_ev_soft_pressure_max": float(getattr(envlp, "ev_soft_pressure_max", 0.0)),
-        "ges_ev_laxity_min": float(envlp.ev_laxity_min),
-        "ges_ev_laxity_mean": float(envlp.ev_laxity_mean),
         "ges_ev_carbon_value": float(envlp.ev_carbon_value_mean),
         "ges_ev_flexibility": float(envlp.ev_flexibility_mean),
         "mv_candidate_count": 0,
@@ -330,7 +325,8 @@ def marginal_algorithm(
         )
     )
     diag = _initial_diagnostics(envlp, intent)
-    sig = _build_signals(env, signal, bs=bs, hp=hp, pv=pv, wt=wt, envlp=envlp)
+    # 分配只需要净负荷物理平衡（已含强制充电量）；R/P/C/D 与队列影子价不参与协调。
+    p_net0 = float(bs + np.sum(hp) + float(envlp.ev_must_ch_total) - pv - wt)
     must, ch, dis, ev_actions = _mandatory_charging(envlp, ev_states)
     budgets = resource_budgets(cfg, intent, envlp)
     # 阶段 2 已安排 BES 的刚性恢复量，策略指定的是总充电功率。
@@ -339,7 +335,6 @@ def marginal_algorithm(
         budgets["bes_dis"] = 0.
     # V2G 是否划算由 Actor 通过状态与奖励学习；协调器不设收益门槛。
     candidates = _build_candidates(cfg, env.soc, envlp, budgets, ev_states, must)
-    # 只从信号层取净负荷物理平衡 p_net0（已含强制充电量），R/P/C/D 不参与决策。
     hp, bc, bd, ev_actions, _, _, diag = allocate(
         candidates,
         env=env,
@@ -353,7 +348,7 @@ def marginal_algorithm(
         ch=ch,
         dis=dis,
         must=must,
-        p_net=sig.p_net0 + bc - bd,
+        p_net=p_net0 + bc - bd,
         group_left=budgets,
         diag=diag,
     )
@@ -375,7 +370,6 @@ def physical_adapter(
     *,
     price,
     mu,
-    subsidy,
     ev_states=None,
     bes_floor: float | None = None,
 ):
@@ -402,7 +396,7 @@ def physical_adapter(
 
     if bool(cfg.grid_import_envelope_enabled):
         cap = env._grid_import_cap(t)
-        ch, dis = _estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
+        ch, dis = _estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
         pred_grid = max(float(bs + hp_sum + bc + ch.sum() - pv - wt - bd - dis.sum()), 0.0)
         excess = max(0.0, pred_grid - cap - float(cfg.grid_envelope_reserve))
         if excess > 1e-6 and bool(cfg.nonurgent_charge_budget_enabled):

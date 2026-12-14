@@ -33,18 +33,6 @@ BASELINE_REWARD_PIN = (
     -40.561783451120625,
 )
 
-#: 把被移除的 EV 分项真正变成非零的开关（只改诊断口径，不改物理）。
-REMOVED_TERMS_ON = {
-    "ev_asym_pen_w": 1.0,
-    "ev_service_cost_w": 1.0,
-    "ev_dissat_w": 1.0,
-    "ev_deadline_cost_w": 0.5,
-    "ev_core_asym_keep": 1.0,
-    "ev_core_dissat_keep": 1.0,
-    "ev_core_service_keep": 1.0,
-}
-
-
 def _steps(cfg, env, n: int, action=None):
     """跑 n 步并抓取每步的 RewardState / ResourceState / CarbonState / QueueState。"""
     captured = []
@@ -135,62 +123,6 @@ def test_terminal_group_only_adds_bes_deviation_at_last_step():
         if int(ctx.t) == int(cfg.horizon) - 1:
             expected += 2.0 * float(res.bes_terminal_dev)
         assert float(costs.r_terminal) == pytest.approx(expected, abs=1e-9)
-
-
-def test_removed_ev_terms_do_not_enter_the_scalar_objective():
-    """被移除的 7 项 EV 惩罚不得再进入标量目标（EV 服务由 E_low 硬边界保证）。"""
-    cfg, env = _make_env(True, dict(REMOVED_TERMS_ON))
-    env.reset()
-    steps = _steps(cfg, env, 2)
-    for reward, _info, costs, _res, _carbon, _queues, _ctx in steps:
-        removed = (
-            float(costs.ev_asym_pen)
-            + float(costs.dissat)
-            + float(costs.ev_service_cost)
-            + float(costs.ev_deadline_cost)
-            + float(costs.ev_safety_every_step)
-        )
-        assert removed > 0.0, "该用例必须让被移除项真的非零，否则测不出是否计入目标"
-        groups = (
-            float(costs.r_econ) + float(costs.r_carbon)
-            + float(costs.r_drift) + float(costs.r_terminal)
-        )
-        assert reward == pytest.approx(-groups, abs=1e-9)
-        assert reward != pytest.approx(-(groups + removed), abs=1e-6)
-
-
-def test_removed_terms_weights_no_longer_change_the_reward():
-    """被移除项的权重怎么调都不改变标量奖励（权重只影响诊断口径）。"""
-    cfg_a, env_a = _make_env(True, {})
-    env_a.reset()
-    cfg_b, env_b = _make_env(True, dict(REMOVED_TERMS_ON))
-    env_b.reset()
-    steps_a = _steps(cfg_a, env_a, 3)
-    steps_b = _steps(cfg_b, env_b, 3)
-    for (ra, ia, *_), (rb, ib, *_) in zip(steps_a, steps_b):
-        assert ra == pytest.approx(rb, abs=1e-12), "被移除项的权重不得再影响标量奖励"
-        assert float(ia["grid_buy"]) == pytest.approx(float(ib["grid_buy"]), abs=1e-9)
-    # 诊断口径确实变了（证明两组环境确实不同，而不是开关没生效）。
-    assert float(steps_a[0][1]["ev_service_cost"]) != pytest.approx(
-        float(steps_b[0][1]["ev_service_cost"]), abs=1e-12
-    )
-
-
-def test_removed_terms_diagnostics_are_still_produced():
-    """被移除项的诊断量必须仍在 RewardState 与指标表里（论文图表要用）。"""
-    cfg, env = _make_env(True, dict(REMOVED_TERMS_ON))
-    env.reset()
-    _reward, info, costs, _res, _carbon, _queues, _ctx = _steps(cfg, env, 1)[0]
-    for key in ("ev_deadline_cost", "ev_service_cost", "dissat_cost", "ev_recover_deficit",
-                "EVAsymPenaltyActive", "EVSafetyRewardActive"):
-        assert key in info, f"指标表缺少诊断列 {key}"
-    assert float(info["ev_deadline_cost"]) == pytest.approx(float(costs.ev_deadline_cost), abs=1e-3)
-    assert float(info["ev_service_cost"]) == pytest.approx(float(costs.ev_service_cost), abs=0.5)
-    assert float(info["dissat_cost"]) == pytest.approx(float(costs.dissat), abs=1e-6)
-    assert float(info["ev_recover_deficit"]) == pytest.approx(float(costs.recover_deficit_sum), abs=0.5)
-    # 分段惩罚与服务成本在开关打开时确实非零（诊断列有内容）。
-    assert float(costs.ev_asym_pen) > 0.0
-    assert float(costs.ev_service_cost) > 0.0
 
 
 def test_baseline_path_is_untouched():

@@ -167,7 +167,7 @@ SITE_MAP = {
     },
     "ev_service": {
         "queue": "model/constraints/queues.py ③ EV 截止服务队列",
-        "reward": "model/reward.py compute_reward 的 c_terminal * terminal_gap / ev_deadline_cost",
+        "reward": "model/reward.py compute_reward 的 c_terminal * terminal_gap",
         "guard": "model/constraints/safety.py project_ev",
         "metric": "metrics/compute/constraints.py EV_TerminalGap",
     },

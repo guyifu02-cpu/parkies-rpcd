@@ -91,41 +91,42 @@ def _marginal_at(e, t: int, *, intent: dict):
 # ---------------------------------------------------------------------------
 # 1. V2G 收益门槛已删除
 # ---------------------------------------------------------------------------
-def test_coordinator_never_calls_cycle_margin(env, monkeypatch):
-    """协调器不得再读 cycle_margin：V2G 是否划算归 Actor 学习。
+def test_coordinator_has_no_v2g_economic_gate(env):
+    """V2G 是否划算归 Actor 学习：协调器不设收益门槛，cycle_margin 已删除。
 
     旧规则（已删）：``if budgets["ev_v2g"] > 0 and cycle_margin(...) <= 0:
-    budgets["ev_v2g"] = 0``。这正是 V2G 响应从 43 步塌缩到 7 步的直接原因。
-    用"被调用即报错"的 monkeypatch 锁死调用关系，比只看数值更直接。
+    budgets["ev_v2g"] = 0``。这是 V2G 响应塌缩的直接原因；现在整条门槛连同
+    其函数一起删除（``v2g`` 模块只剩 PureLyap 用的 future_opportunity）。
     """
     cfg, e = env
+    assert not hasattr(v2g, "cycle_margin"), "V2G 收益门槛函数应已删除"
     _advance_to(e, 22)
     # W2 的离站前能量边界在日末自然收紧，t=22 的物理可放余量可能为 0。
     # 本用例锁的是"协调器不看收益门槛"，因此先把 SOC 抬到高位，保证存在可放余量。
     e.soc_ev = np.asarray(e.ev.cap_by_type, dtype=float) * 0.92
-
-    def _boom(*args, **kwargs):
-        raise AssertionError("协调器不得用 cycle_margin 做经济取舍")
-
-    monkeypatch.setattr(v2g, "cycle_margin", _boom)
     diag, _ev = _marginal_at(
         e, 22, intent={"hvac_ch": 0., "hvac_dis": 0., "bes_ch": 0., "bes_dis": 0.,
                        "ev_flex": 0., "ev_v2g": 0.9})
     assert diag["coord_ev_v2g_kw"] > 0.0, "Actor 请求 V2G 时协调器必须按预算放电"
 
 
-def test_v2g_dispatch_survives_negative_cycle_margin(env):
-    """负 cycle_margin 时段 V2G 仍然执行：t=22 电价回落后放电量 > 0。
+def test_v2g_dispatch_ignores_negative_price_spread(env):
+    """价格差不覆盖往返损耗/磨损时 V2G 仍然执行：t=22 放电量 > 0。
 
-    旧规则（已删）：t=22 的 cycle_margin<0，ev_v2g 预算被清零，执行 0 kW。
-    新契约：Actor 通过 ev_v2g 预算表达方向与幅度，协调器只做物理与净负荷裁剪。
+    旧规则会按"最低补能价 + 磨损"算出负的周期收益并清零预算；新契约是
+    Actor 通过 ev_v2g 预算表达方向与幅度，协调器只做物理与净负荷裁剪。
     """
     cfg, e = env
     _advance_to(e, 22)
     t = 22
-    # 同上：把 SOC 抬到高位，让该时刻存在物理可放余量，才能真正检验收益门槛是否被删。
+    prices = e.data["price"]
+    width = max(1, int(cfg.ev_v2g_lookahead_window / cfg.dt))
+    window = slice(min(t + 1, cfg.horizon - 1), min(t + 1 + width, cfg.horizon))
+    refill = (float(np.min(prices[window])) + float(cfg.ev_deg_cost_ch)) / (cfg.ev_eta_ch * cfg.ev_eta_dis)
+    spread = float(prices[t]) - float(cfg.ev_deg_cost_dis) - refill
+    assert spread < 0.0, "该时刻价格差不覆盖往返损耗与磨损（旧门槛会清零）"
+    # 把 SOC 抬到高位，让该时刻存在物理可放余量。
     e.soc_ev = np.asarray(e.ev.cap_by_type, dtype=float) * 0.92
-    assert v2g.cycle_margin(cfg, t, e.data["price"]) < 0.0
     action = np.zeros(int(cfg.action_dim))
     action[5] = 0.9
     _obs, _reward, _done, info = e.step(action)

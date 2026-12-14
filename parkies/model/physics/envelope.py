@@ -50,12 +50,9 @@ class GESEnvelope:
     ev_must_ch_total: float = 0.0
     ev_flex_ch_max: float = 0.0
     ev_dis_max: float = 0.0
-    ev_deadline_pressure_mean: float = 0.0
-    ev_recoverability_pressure_mean: float = 0.0
+    # 三个供 PureLyap 基线读取的车队汇总（soft 压力 / 碳价值 / V2G 潜力）。
     ev_soft_pressure_mean: float = 0.0
     ev_soft_pressure_max: float = 0.0
-    ev_laxity_min: float = 0.0
-    ev_laxity_mean: float = 0.0
     ev_carbon_value_mean: float = 0.0
     ev_flexibility_mean: float = 0.0
 
@@ -65,6 +62,53 @@ class GESEnvelope:
         if self.hvac_ratio_lo.size and self.hvac_ratio_lo.size == self.hvac_ratio_hi.size:
             return self.hvac_ratio_lo, self.hvac_ratio_hi
         return None
+
+
+def ev_state_summary(env: Any, t: int, states, mu: float, ren_score: float = 0.0, *, dis=None) -> dict:
+    """车队级软压力 / 碳价值 / V2G 潜力汇总。
+
+    包络与 PureLyap 基线共用同一组公式；PureLyap 在 env.step 之前决策，此时包络
+    尚未计算，因此直接由 EV 快照算这三个量，不再重建整份包络（省掉每步第二次
+    envelope.compute）。``dis`` 为逐车型 V2G 可放功率；不传时按包络同一口径计算。
+    """
+    cfg = env.cfg
+    n = len(states)
+    if n == 0:
+        return {"ev_soft_pressure_mean": 0.0, "ev_soft_pressure_max": 0.0,
+                "ev_carbon_value_mean": 0.0, "ev_flexibility_mean": 0.0}
+    soft = np.zeros(n, dtype=float)
+    cvalue = np.zeros(n, dtype=float)
+    potential = np.zeros(n, dtype=float)
+    if dis is None:
+        _, v2g_kw = _feasible.ev_power_bounds(states, env.ev.eta_dis, cfg.dt)
+        dis = np.zeros(n, dtype=float)
+        drive = env.ev_drive_by_type[:, t] if hasattr(env, "ev_drive_by_type") else env.ev_drive[t]
+        for i, st in enumerate(states):
+            if not st.available:
+                continue
+            _, dis_limit = env.ev.power_limits(i, st.soc, drive[i], cfg.dt)
+            dis[i] = min(dis_limit, v2g_kw[i])
+    for i, st in enumerate(states):
+        cap = max(float(st.cap), 1.0)
+        cvalue[i] = max(0.0, float(mu) - float(env.ev_mu_bank[i]))
+        warn_e = max(float(cfg.ev_soft_pressure_warn_frac) * cap,
+                     float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch))
+        soft[i] = float(np.clip((warn_e - float(st.laxity)) / max(warn_e, 1e-6), 0.0, 1.0))
+        if hasattr(env.ev_ctrl, "bidirectional_potential_state"):
+            potential[i] = env.ev_ctrl.bidirectional_potential_state(st, ren_score, cvalue[i])
+        else:
+            potential[i] = np.clip((st.v2g_margin / cap) / 0.30, 0.0, 1.0)
+    dis_mask = np.asarray(dis, dtype=float) > 1e-9
+    active_mask = np.asarray([bool(st.available) for st in states], dtype=bool)
+    if np.any(active_mask):
+        soft = soft[active_mask]
+    return {
+        "ev_soft_pressure_mean": float(np.mean(soft)),
+        "ev_soft_pressure_max": float(np.max(soft)),
+        "ev_carbon_value_mean": float(np.mean(cvalue[dis_mask])) if np.any(dis_mask) else 0.0,
+        "ev_flexibility_mean": (float(np.mean(potential[dis_mask])) if np.any(dis_mask)
+                                else float(np.mean(potential))),
+    }
 
 
 class GeneralizedStorageEnvelope:
@@ -84,60 +128,26 @@ class GeneralizedStorageEnvelope:
         must = np.zeros(n, dtype=float)
         flex_ch = np.zeros(n, dtype=float)
         dis = np.zeros(n, dtype=float)
-        laxity = np.zeros(n, dtype=float)
-        recover_pressure = np.zeros(n, dtype=float)
-        soft_pressure = np.zeros(n, dtype=float)
-        deadline = np.zeros(n, dtype=float)
-        potential = np.zeros(n, dtype=float)
-        cvalue = np.zeros(n, dtype=float)
-        cap = np.ones(n, dtype=float)
         drive = env.ev_drive_by_type[:, t]
         ren_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
         # 统一 E_low 边界 → 逐车型强制充电功率 / V2G 可放功率（与安全层同一份换算）。
         must_kw, v2g_kw = _feasible.ev_power_bounds(states, env.ev.eta_dis, cfg.dt)
 
         for i, st in enumerate(states):
-            cap[i] = max(float(st.cap), 1.0)
-            bank_i = float(env.ev_mu_bank[i])
-            cvalue[i] = max(0.0, float(mu) - bank_i)
-            laxity[i] = float(st.laxity)
-            recover_pressure[i] = max(0.0, float(st.recoverability_pressure))
-            # Anticipatory deadline pressure.  Units are kWh: warn band is the
-            # larger of a capacity fraction and several future charge slots.
-            warn_e = max(float(cfg.ev_soft_pressure_warn_frac) * cap[i],
-                         float(cfg.ev_soft_pressure_warn_steps) * float(st.p_ch) * float(env.ev.eta_ch))
-            soft_pressure[i] = float(np.clip((warn_e - laxity[i]) / max(warn_e, 1e-6), 0.0, 1.0))
-            deadline[i] = max(0.0, float(st.deadline_deficit))
             if not st.available:
                 continue
             ch_limit, dis_limit = env.ev.power_limits(i, st.soc, drive[i], cfg.dt)
             must[i] = min(must_kw[i], ch_limit)
             flex_ch[i] = ch_limit - must[i]
             dis[i] = min(dis_limit, v2g_kw[i])
-            if hasattr(env.ev_ctrl, "bidirectional_potential_state"):
-                potential[i] = env.ev_ctrl.bidirectional_potential_state(st, ren_score, cvalue[i])
-            else:
-                potential[i] = np.clip((st.v2g_margin / cap[i]) / 0.30, 0.0, 1.0)
 
-        deadline_norm = deadline / np.maximum(cap, 1.0)
-        dis_mask = dis > 1e-9
-        active_mask = np.asarray([bool(st.available) for st in states], dtype=bool) if n else np.zeros(0, dtype=bool)
-        if np.any(active_mask):
-            laxity = laxity[active_mask]
-            soft_pressure = soft_pressure[active_mask]
+        summary = ev_state_summary(env, t, states, mu, ren_score, dis=dis)
         return dict(
             ev_must_ch_by_type=must, ev_flex_ch_max_by_type=flex_ch, ev_dis_max_by_type=dis,
             ev_must_ch_total=float(np.sum(must)),
             ev_flex_ch_max=float(np.sum(flex_ch)),
             ev_dis_max=float(np.sum(dis)),
-            ev_deadline_pressure_mean=float(np.mean(deadline_norm)) if n else 0.0,
-            ev_recoverability_pressure_mean=float(np.mean(recover_pressure)) if n else 0.0,
-            ev_soft_pressure_mean=float(np.mean(soft_pressure)) if n else 0.0,
-            ev_soft_pressure_max=float(np.max(soft_pressure)) if n else 0.0,
-            ev_laxity_min=float(np.min(laxity)) if len(laxity) else 0.0,
-            ev_laxity_mean=float(np.mean(laxity)) if len(laxity) else 0.0,
-            ev_carbon_value_mean=float(np.mean(cvalue[dis_mask])) if np.any(dis_mask) else 0.0,
-            ev_flexibility_mean=float(np.mean(potential[dis_mask])) if np.any(dis_mask) else (float(np.mean(potential)) if n else 0.0),
+            **summary,
         )
 
     def compute(self, env: Any, t: int, hvac_power=None, signal: Any = None,

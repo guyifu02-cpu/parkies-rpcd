@@ -183,42 +183,6 @@ class ParkIESEnv:
         return float(cap)
 
 
-    def _scenario_state_features(self, t: int, ev_states=None) -> list[float]:
-        """Compact source-load-HVAC-EV descriptors for universal E3 training."""
-        cfg = self.cfg
-        k = int(max(0, min(int(t), int(cfg.horizon) - 1)))
-        base = float(self.data["base"][:, k].sum())
-        pv = float(self.data["pv"][k])
-        wt = float(self.wt_power[k])
-        hvac = float(_hvac_res._hvac_neutral_baseline_sum(self, k))
-        if ev_states is None:
-            ev_states = self.ev_ctrl.all_states(self, k)
-        ev_must = 0.0
-        ev_v2g = 0.0
-        ev_gap = 0.0
-        ev_cap = 0.0
-        for st in ev_states:
-            ev_cap += max(st.cap, 1.0)
-            ev_gap += max(0.0, st.service_deficit)
-            ev_v2g += max(0.0, st.v2g_margin)
-            ev_must += st.urgent_kw
-        if cfg.omit_signal == "D":
-            ev_must = ev_gap = ev_v2g = 0.
-        load_ref = max(base + hvac + ev_must, 1.0)
-        grid_cap = max(self._grid_import_cap(k), 1.0)
-        return [
-            0. if cfg.omit_signal == "R" else (pv + wt) / load_ref,
-            0. if cfg.omit_signal == "R" else _ev_res._ev_grid_headroom(self, k) / grid_cap,
-            hvac / grid_cap,
-            ev_must / grid_cap,
-            ev_gap / max(ev_cap, 1.0),
-            ev_v2g / max(ev_cap, 1.0),
-        ]
-
-    def _queue_shadow_prices(self) -> dict:
-        """四类核心队列的归一化影子价格（实现见 queues.py）。"""
-        return self.queues.shadow_prices()
-
     def _baseline_basic_state(self):
         """Basic physical observation for strict DRL baselines.
 
@@ -269,6 +233,7 @@ class ParkIESEnv:
         # ---- 返回结果 ----
         return np.asarray(arr, dtype=np.float32)
 
+
     def _state(self):
         """构造策略网络使用的观测向量（负荷/价格/队列/SOC/时间编码等）。
 
@@ -308,7 +273,7 @@ class ParkIESEnv:
                 ev_must_charge=(_ev_res._ev_must_charge_power(self, t, ev_states) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0))
             arr += self.carbon_load.state_features(_sig_state)
         except Exception:
-            arr += [float(_mu_state)/0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, min(self.queues.carbon / _QN["carbon_state"], 5.0)]
+            arr += [0.0] * 6
         # ---- 3. 温度状态 ----
         arr += list((ct-24.5)/6)
         if bool(cfg.hvac_esoc_in_state):
@@ -319,25 +284,19 @@ class ParkIESEnv:
         # ---- 4. BES / EV SOC 状态 ----
         arr += [(self.soc-cfg.bes_soc_ref)/max(cfg.soc_scale,1)]
         arr += [s/max(self.ev.types[i][1]*self.ev.types[i][2],1) for i,s in enumerate(self.soc_ev)]
-        # 队列分量只保留跨时段累积约束：电网压力、BES 恢复债务、EV 截止服务、
-        # EV 服务欠额、碳预算。舒适队列已删除（舒适带由 GSAOM 每步投影保证），
-        # 其积压不再进入观测。
+        # 队列分量只保留进入决策的四个跨时段约束：电网压力、BES 恢复债务、
+        # EV 截止服务、碳预算。舒适队列已删除（舒适带由 GSAOM 每步投影保证）；
+        # ev_demand / peak 队列不再进观测（只留作指标与诊断列）。
         arr += [min(self.queues.grid / _QN["grid"], 5)]
         arr += [min(self.queues.bes / _QN["bes"], 5)]
-        # EV 状态以截止压力为主；q_ev_demand 仅作诊断/惩罚项。
         deadline = [min(q / _QN["ev_deadline"], 5) for q in self.queues.ev_deadline]
         arr += [0.] * len(deadline) if cfg.omit_signal == "D" else deadline
-        demand = [min(q / _QN["ev_demand"], 5) for q in self.queues.ev_demand]
-        arr += [0.] * len(demand) if cfg.omit_signal == "D" else demand
-        # Scenario descriptors expose whether the episode is low-RES, high-HVAC,
-        # grid-tight, EV-deadline-heavy or V2G-rich.
-        arr += self._scenario_state_features(t, ev_states)
-        # Per-type EV future features: availability, recoverability, deadline risk,
-        # power/capacity and V2G margin.
+        # 逐车型 5 维：可用性、SOC、服务缺口、V2G 余量、剩余时间（去静态常数与推导量）。
         arr += self.ev_ctrl.state_features(ev_states, hide_deadline=cfg.omit_signal == "D")
-        arr += [0. if cfg.omit_signal == "C" else min(self.queues.carbon / _QN["carbon_queue"], 5),
-                min(self.queues.peak / _QN["peak"], 5), min(self.queues.subsidy / _QN["subsidy"], 5)]
-        arr += [0. if cfg.omit_signal == "C" else max(0,(0.4*cfg.n_buildings-self.cum_emission)/(1+0.4*cfg.n_buildings))]
+        arr += [0. if cfg.omit_signal == "C" else min(self.queues.carbon / _QN["carbon_queue"], 5)]
+        # 碳余量：用当日配额归一化（原式误把 0.4*n_buildings 当预算，t≥1 后恒为 0）。
+        _quota = max(float(cfg.carbon_daily_quota), 1e-9)
+        arr += [0. if cfg.omit_signal == "C" else float(np.clip((_quota - float(self.cum_emission)) / _quota, -1.0, 1.0))]
         # 残差强化学习：参考净量放在观测末尾。策略网络输出的是对它的修正量，
         # 组合只发生在 actor 模块内部，所以 act、critic 目标与 actor 损失
         # 用的是同一个动作，不会出现"学的是原动作、执行的是修正动作"的错配。

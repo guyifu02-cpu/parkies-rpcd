@@ -2,8 +2,9 @@
 
 import numpy as np
 
-from parkies.core.numeric import quantile
+from parkies.core.numeric import clip, quantile
 from parkies.model.coordination.v2g import future_opportunity
+from parkies.model.physics.envelope import ev_state_summary
 from parkies.model.resources import bes, ev, hvac
 
 
@@ -16,14 +17,113 @@ def _required_bes_ratio(cfg, soc, t):
     return None
 
 
-def _aggregate_ev(a, env, cfg, t, csig, qE_norm, states):
+# ======================================================================
+# 规则教师（原 resources/ev.py::teacher_action(s)，唯一消费者是 PureLyap 的非聚合路径）
+# ======================================================================
+def _teacher_action(env, cfg, state, t: int, price: float, mu: float, price_low: float, price_high: float,
+                    carbon_low: float = 0.48, carbon_high: float = 0.58,
+                    renewable_score: float = 0.0, high_renewable: bool = False) -> float:
+    """按价格/碳/可再生的阈值给出一条车型的规则动作（只服务 PureLyap 基线）。"""
+    st = state
+    if not st.available:
+        return 0.0
+    if st.urgent_kw > 1e-6:
+        return clip(max(0.30, st.urgent_kw / max(st.p_ch, 1e-6)), 0.0, 1.0)
+
+    low_price = price <= price_low
+    high_price = price >= price_high
+    low_carbon = mu <= carbon_low
+    high_carbon = mu >= carbon_high
+
+    charge_priority = 0.0
+    if low_price:
+        charge_priority += 0.25
+    if low_carbon:
+        charge_priority += 0.20
+    if high_renewable:
+        charge_priority += 0.30 + 0.15 * float(np.clip(renewable_score, 0.0, 1.0))
+    if t * cfg.dt < 7 or t * cfg.dt >= 22:
+        charge_priority += 0.08
+    if charge_priority > 0.25 and st.service_deficit > 0.04 * st.cap:
+        strength = (0.12 + 0.42 * min(1.0, st.service_deficit / max(0.30 * st.cap, 1.0))
+                    + 0.18 * float(np.clip(renewable_score, 0.0, 1.0)))
+        return clip(strength, 0.10, 0.80)
+
+    v2g_trigger_margin = float(getattr(cfg, "ev_teacher_v2g_margin", 0.015)) * st.cap
+    if high_price and high_carbon and st.v2g_margin > v2g_trigger_margin:
+        soc_margin = clip(st.v2g_margin / max(0.35 * st.cap, 1.0), 0.0, 1.0)
+        carbon_pressure = clip((mu - carbon_high) / max(0.80 - carbon_high, 1e-6), 0.0, 1.0)
+        price_pressure = clip((price - price_high) / max(1.20 - price_high, 1e-6), 0.0, 1.0)
+        renewable_release = 1.0 - float(np.clip(renewable_score, 0.0, 1.0))
+        driver = max(carbon_pressure, price_pressure, 0.35 * renewable_release)
+        strength = 0.10 + 0.42 * soc_margin * max(driver, 0.25)
+        max_by_reserve = st.v2g_margin * env.ev.eta_dis / max(st.p_dis * cfg.dt, 1e-6)
+        return -clip(min(strength, max_by_reserve), 0.0, 0.65)
+    return 0.0
+
+
+def _teacher_actions(env, t: int, price: float = None, mu: float = None, signal=None, *, states=None):
+    """生成逐车型教师动作：基于前瞻/规则给出安全参考动作，用于 PureLyap 非聚合路径。"""
+    d = env.data
+    cfg = env.cfg
+    tt = min(t, cfg.horizon - 1)
+    price = float(d["price"][tt]) if price is None else float(price)
+    pv = float(d["pv"][tt])
+    wt = float(getattr(env, "wt_power", np.zeros(cfg.horizon))[tt])
+    bs = float(d["base"][:, tt].sum())
+    if mu is None:
+        mu = (float(env._grid_mu(tt, pv, wt, bs + 1.0)) if hasattr(env, "_grid_mu")
+              else float(env.carbon.mu_grid(pv, wt, bs + 1.0)))
+    stop = cfg.experiment.forecast_stop(tt)
+    pl = quantile(d["price"][:stop], 0.35, 0.45)
+    ph = quantile(d["price"][:stop], 0.70, 0.80)
     try:
-        envlp = env.ges_env.compute(env, t, np.zeros(cfg.n_buildings), signal=csig, ev_states=states)
-        soft = float(getattr(envlp, "ev_soft_pressure_mean", 0.0))
-        cval = float(getattr(envlp, "ev_carbon_value_mean", 0.0))
-        flex = float(getattr(envlp, "ev_flexibility_mean", 0.0))
+        _pv = np.asarray(d.get("pv", []), dtype=float)
+        _base = np.asarray(d.get("base", []), dtype=float)
+        _base_sum = _base.sum(axis=0) if _base.ndim == 2 else _base
+        _wt = np.asarray(getattr(env, "wt_power", np.zeros_like(_pv)), dtype=float)
+        _mu_prof = np.asarray([
+            (env._grid_mu(k, float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0)
+             if hasattr(env, "_grid_mu")
+             else env.carbon.mu_grid(float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0))
+            for k in range(min(stop, len(_pv), len(_wt), len(_base_sum)))
+        ], dtype=float)
+        cl = quantile(_mu_prof, 0.35, 0.48)
+        ch = quantile(_mu_prof, 0.70, 0.58)
     except Exception:
-        soft, cval, flex = 0.0, 0.0, 0.0
+        cl, ch = 0.48, 0.58
+    cl = float(cfg.carbon_mu_low if cfg.carbon_mu_low is not None else cl)
+    ch = float(cfg.carbon_mu_high if cfg.carbon_mu_high is not None else ch)
+    states = states if states is not None else env.ev_ctrl.all_states(env, t)
+    if signal is None and hasattr(env, "carbon_load"):
+        try:
+            hvac_base_for_r = (hvac._hvac_neutral_baseline_sum(env, t)
+                               if bool(cfg.hvac_base_in_renewable_signal) else 0.0)
+            ev_must_for_r = (env.ev_ctrl.must_charge_power_total(env, t, states=states)
+                             if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0)
+            signal = env.carbon_load.signal(env, t, price=price, mu=mu, base_load=bs,
+                                            hvac_load=hvac_base_for_r, renewable=pv + wt,
+                                            ev_must_charge=ev_must_for_r)
+        except Exception:
+            signal = None
+    renewable_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
+    high_renewable = bool(getattr(signal, "high_renewable", False)) if signal is not None else False
+    return np.asarray([
+        _teacher_action(env, cfg, states[i], tt, price, mu, pl, ph, cl, ch,
+                        renewable_score=renewable_score, high_renewable=high_renewable)
+        for i in range(env.ev.n_types)
+    ], dtype=np.float32)
+
+
+def _aggregate_ev(a, env, cfg, t, mu, csig, qE_norm, states):
+    # 只算车队汇总（软压力/碳价值/V2G 潜力），不重建整份包络。
+    summary = ev_state_summary(
+        env, t, states if states is not None else env.ev_ctrl.all_states(env, t),
+        mu, float(csig.renewable_score),
+    )
+    soft = float(summary["ev_soft_pressure_mean"])
+    cval = float(summary["ev_carbon_value_mean"])
+    flex = float(summary["ev_flexibility_mean"])
     # 该基线始终使用前瞻信号，协调器另有独立开关。
     emissions = getattr(env, "mu_grid_profile", None)
     future_opp = future_opportunity(
@@ -48,7 +148,7 @@ def _aggregate_ev(a, env, cfg, t, csig, qE_norm, states):
         )
 
 
-def _aggregate_action(a, env, cfg, t, csig, states):
+def _aggregate_action(a, env, cfg, t, mu, csig, states):
     soc_gap = (cfg.bes_soc_ref - env.soc) / max(cfg.bes_capacity, 1.0)
     qE = np.asarray(env.queues.ev_deadline, dtype=float)
     qE_norm = float(np.clip(np.mean(qE) / max(float(cfg.coord_qev_norm), 1.0), 0.0, 1.5)) if qE.size else 0.0
@@ -64,7 +164,7 @@ def _aggregate_action(a, env, cfg, t, csig, states):
     elif csig.discharge_score >= 0.50 and env.soc > cfg.bes_soc_min + 0.20 * cfg.bes_capacity:
         a[3] = np.clip(0.20 + 0.65 * csig.discharge_score, 0.0, 0.90)
     if env.ev.n_types and cfg.action_dim >= 6:
-        _aggregate_ev(a, env, cfg, t, csig, qE_norm, states)
+        _aggregate_ev(a, env, cfg, t, mu, csig, qE_norm, states)
 
 
 def _target_esoc(cfg, tt, csig, comfort_queue):
@@ -160,12 +260,12 @@ def lyap_action(env, cfg, t):
         env, t, price=price, mu=mu, base_load=bs, hvac_load=hvac_base, renewable=pv + wt, ev_must_charge=ev_must
     )
     if cfg.aggregate_resource_action:
-        _aggregate_action(a, env, cfg, t, csig, states)
+        _aggregate_action(a, env, cfg, t, mu, csig, states)
     else:
         _cluster_action(a, env, cfg, tt, csig, n_cl)
         a[n_cl] = _direct_bes(cfg, env.soc, t, csig)
         start = n_cl + 1
-        ratios, _, _ = env.ev_ctrl.teacher_actions(env, t, price=price, mu=mu, signal=csig, states=states)
+        ratios = _teacher_actions(env, t, price=price, mu=mu, signal=csig, states=states)
         a[start : start + len(ratios)] = ratios
         sub_idx = start + env.ev.n_types
         if sub_idx < cfg.action_dim and price >= price_high and csig.high_carbon and np.any(ratios < -1e-4):

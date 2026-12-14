@@ -8,7 +8,7 @@ from __future__ import annotations
 # 并入自 carbon_ledger.py
 # ==========================================================================
 
-from typing import Any, Dict, Iterable
+from typing import Any, Iterable
 import numpy as np
 
 from parkies.model.coordination.signals import RPCDSignals
@@ -93,16 +93,18 @@ class CarbonLoadController:
                           grid_buy=grid_buy, ev_must_charge=ev_must_charge)
 
     def state_features(self, sig: RPCDSignals) -> list[float]:
-        """Compact RPCD state features for the actor."""
+        """RPCD 状态特征：只保留外生段没有的派生量（6 维）。
+
+        mu 已在外生 8 维里给出、碳队列积压已在队列段给出，这里不再重复；
+        否则同一信息在观测里出现两次，策略会把权重拆散且难以解释。
+        """
         return [
-            sig.mu / 0.8,
             sig.ec_price / 1.2,
             sig.renewable_ratio,
             sig.renewable_score,
             sig.charge_score,
             sig.discharge_score,
             sig.shift_to_low_carbon_score,
-            min(sig.q_carbon / 50.0, 5.0),
         ]
 
     def quota_step(self, env: Any, t: int, *, base_load: float, hvac_load: float,
@@ -178,26 +180,3 @@ class CarbonLoadController:
     def objective_carbon_cost(self, trade_step: float, tax_step: float) -> float:
         scale = max(float(self.cfg.carbon_cost_scale), 1.0)
         return (float(trade_step) + float(tax_step)) / scale
-
-    def info_dict(self, sig: RPCDSignals, quota: float, emission: float,
-                  trade_step: float, tax_step: float, carbon_obj: float) -> Dict[str, float | str]:
-        return dict(
-            carbon_mode=sig.mode,
-            carbon_quota_step=float(quota),
-            carbon_excess_step=float(emission - quota),
-            carbon_charge_score=float(sig.charge_score),
-            carbon_discharge_score=float(sig.discharge_score),
-            carbon_shift_score=float(sig.shift_to_low_carbon_score),
-            ec_price=float(sig.ec_price),
-            carbon_trade_step=float(trade_step),
-            carbon_tax_step=float(tax_step),
-            carbon_objective=float(carbon_obj),
-            renewable_available=float(sig.renewable_available),
-            renewable_ratio=float(sig.renewable_ratio),
-            renewable_score=float(sig.renewable_score),
-            renewable_surplus_signal=float(sig.renewable_surplus),
-            renewable_net_margin=float(sig.renewable_net_margin),
-            renewable_deficit=float(sig.renewable_deficit),
-            renewable_low=float(sig.renewable_low),
-            renewable_high=float(sig.renewable_high),
-        )

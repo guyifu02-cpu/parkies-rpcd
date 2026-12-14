@@ -92,7 +92,7 @@ class CampusConfig:
             self.action_dim = 4 + (2 if n_ev else 0)
         else:
             clusters = min(self.n_clusters, self.n_buildings) if self.n_clusters > 0 else self.n_buildings
-            self.action_dim = clusters + 1 + n_ev + int(bool(n_ev and self.include_subsidy_action))
+            self.action_dim = clusters + 1 + n_ev
 
 
 def _flat_alias(domain, key):

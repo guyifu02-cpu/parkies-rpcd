@@ -16,8 +16,7 @@ from parkies.model.config.constants import CONSTANT_FIELDS
 # 只列与物理模型默认值不同的论文协议。先合并实验覆盖，再锁定对照方法。
 _PAPER = dict(
     ev_enabled=True, carbon_synergy_w=0., ev_carbon_quota_rate=0.,
-    ev_dissat_w=0., ev_service_cost_w=0., ev_asym_pen_w=0.,
-    ev_deadline_cost_w=.04, ev_deadline_queue_eps=.0015,
+    ev_deadline_queue_eps=.0015,
     ev_deadline_queue_gain=125., ev_deadline_queue_decay=.68,
     queue_drift_ev_scale=.75, queue_drift_carbon_scale=.7, queue_drift_bes_scale=.45,
     V_medium=.9, V_slow=4.,
@@ -26,16 +25,15 @@ _PAPER = dict(
 # 普通 DRL 只使用物理状态和即时目标，不继承所提方法的协调与长期投影。
 _BASELINE = dict(
     marginal_ges_coord_enabled=False, unified_ges_coord_enabled=False,
-    aggregate_resource_action=False, include_subsidy_action=False,
-    long_term_service_projector=False, ev_deadline_recoverability_guard=False,
+    aggregate_resource_action=False,
+    ev_deadline_recoverability_guard=False,
     bes_recoverability_guard=False, bes_recoverability_lite=False,
     hvac_esoc_interior_guard=False, baseline_basic_state=True, baseline_strict_physical_only=True,
     baseline_disable_comfort_projection=True, baseline_direct_physical_hvac_action=True,
-    baseline_reward_mode="instant_control_with_ev_user_service", baseline_disable_ev_asym_pen=True,
-    baseline_disable_ev_terminal_penalty=True, baseline_disable_ev_safety_reward=True,
-    baseline_ev_v2g_surplus_margin_frac=0., baseline_disable_reward_shaping=True,
-    ev_core_objective=False, ev_deadline_cost_w=0., ev_service_cost_w=0.,
-    ev_dissat_w=0., ev_deadline_queue_gain=0., ev_deadline_queue_eps=0.,
+    baseline_reward_mode="instant_control_with_ev_user_service",
+    baseline_disable_ev_terminal_penalty=True,
+    baseline_ev_v2g_surplus_margin_frac=0.,
+    ev_deadline_queue_gain=0., ev_deadline_queue_eps=0.,
     ev_deadline_queue_decay=0.,
 )
 
@@ -45,8 +43,8 @@ _LABELS = frozenset({
     "sensitivity_parameter", "sensitivity_factor",
 })
 _MODEL_OPTIONS = frozenset({
-    "carbon_hourly_quota", "carbon_price_high", "carbon_price_low", "ev_asym_pen_w",
-    "ev_core_asym_keep", "ev_core_dissat_keep", "ev_core_service_keep", "ev_teacher_v2g_margin",
+    "carbon_hourly_quota", "carbon_price_high", "carbon_price_low",
+    "ev_teacher_v2g_margin",
     "ev_v2g_recover_margin_effective",
     "wt_cut_in", "wt_cut_out", "wt_rated_wind",
 })

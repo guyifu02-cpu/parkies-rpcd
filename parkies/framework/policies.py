@@ -17,7 +17,7 @@ def action_layout(cfg: CampusConfig, env: Optional[ParkIESEnv] = None) -> Dict[s
         ev_n = getattr(env.ev, "n_types", 0)
     else:
         ev_n = len(cfg.ev_types or ()) if bool(cfg.ev_enabled) else 0
-    return dict(n_cl=n_cl, bes_idx=n_cl, ev_start=ev_start, ev_n=ev_n, subsidy_idx=ev_start + ev_n)
+    return dict(n_cl=n_cl, bes_idx=n_cl, ev_start=ev_start, ev_n=ev_n)
 
 def apply_action_experiment_constraints(a: np.ndarray, env: ParkIESEnv) -> np.ndarray:
     """Mask/transform actions for resource, V2G and safety ablation experiments."""

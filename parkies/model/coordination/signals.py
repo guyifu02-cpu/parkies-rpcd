@@ -1,18 +1,13 @@
-"""协调器的信号层：RPCD 电-碳-服务信号 + 协调上下文。
+"""RPCD 电-碳-服务信号：R 可再生富余度 / P 电价归一化 / C 碳压力 / D EV 截止服务压力。
 
-论文 §4.3.2 只定义四个信号：
-
-    R = 可再生能源富余度
-    P = 电价归一化
-    C = 碳排放压力
-    D = EV 截止服务压力
-
-本文件把它们与协调器需要的其余上下文（功率平衡、队列影子价）放在一起，
-因为它们是**同一次计算、同一个消费者**，拆开只会让人来回跳。
+只保留信号本身（:class:`RPCDSignals` 与 :func:`build_rpcd`），供观测特征、碳账本与
+PureLyap 基线读取。协调器（W3 之后）不再消费 R/P/C/D 与队列影子价，只做预算分配与
+物理投影，因此原 `CoordSignals` / `build_signals` / `shadow_prices` 一层已删除。
 """
+
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from parkies.core.numeric import profiles, quantile
 
@@ -222,128 +217,3 @@ def build_rpcd(env, t: int, *, price: float, mu: float, base_load: float,
         low_renewable=bool(low_renewable), high_renewable=bool(high_renewable),
         charge_score=charge_score, discharge_score=discharge_score,
         shift_to_low_carbon_score=shift_score, mode=mode)
-
-
-@dataclass(frozen=True)
-class RPCD4:
-    """RPCD 四个规范分量（轻量视图）。"""
-
-    R: float
-    P: float
-    C: float
-    D: float
-
-    @property
-    def lowcarbon(self) -> float:
-        return max(0.0, 1.0 - float(self.C))
-
-    @property
-    def highcarbon(self) -> float:
-        return max(0.0, float(self.C))
-
-
-def components(signal_obj, qE: float = 0.0) -> RPCD4:
-    """从已构造的 RPCD 信号中取出四个规范分量（不改数值）。"""
-    if signal_obj is None:
-        return RPCD4(R=0.0, P=0.0, C=0.5, D=float(min(max(qE, 0.0), 3.0)) / 3.0)
-    R, P, C = signal_obj.R, signal_obj.P, signal_obj.C
-    D = float(min(max(qE, 0.0), 3.0)) / 3.0
-    return RPCD4(R=R, P=P, C=C, D=D)
-
-
-def normalize(signal_obj) -> dict:
-    """兼容需要字典形式的调用方，分量定义统一取自 components。"""
-
-    def g(name, default=0.0):
-        return float(getattr(signal_obj, name, default)) if signal_obj is not None else float(default)
-
-    def b(name):
-        return bool(getattr(signal_obj, name, False)) if signal_obj is not None else False
-
-    rpcd = components(signal_obj, 0.0)
-    return {
-        "charge_score": g("charge_score"),
-        "discharge_score": g("discharge_score"),
-        "renewable_score": rpcd.R,
-        "price_norm": rpcd.P,
-        "mu_norm": rpcd.C,
-        "lowcarbon": rpcd.lowcarbon,
-        "highcarbon": rpcd.highcarbon,
-        "high_ren": b("high_renewable"),
-        "low_carbon": b("low_carbon"),
-        "high_carbon": b("high_carbon"),
-        "high_price": b("high_price"),
-        "low_ren": b("low_renewable"),
-    }
-
-
-# ======================================================================
-# 协调上下文：RPCD + 功率平衡 + 队列影子价
-# ======================================================================
-
-@dataclass(frozen=True)
-class CoordSignals:
-    # ---- RPCD 电-碳-服务 ----
-    charge: float          # 充电有利度
-    discharge: float       # 放电有利度
-    renewable: float       # 可再生富余度
-    price: float           # 电价归一化
-    mu_norm: float         # 碳因子归一化
-    lowcarbon: float       # 低碳时段指示（连续）
-    highcarbon: float      # 高碳时段指示（连续）
-
-    # ---- 功率平衡 ----
-    p_net0: float          # 本步净购电（含 EV 必须充电）
-    surplus: float         # 富余度 [0,1]
-    scarcity: float        # 缺电度 [0,1]
-
-    # ---- 队列影子价 ----
-    d: float               # RPCD 的 D:EV 截止服务压力
-
-    # ---- 队列影子价 ----
-    qC: float              # 碳预算队列
-    qT: float              # HVAC 舒适队列（全局均值）
-    qB: float              # BES 恢复队列
-    qE: float              # EV 截止队列（全局均值）
-    qT_arr: np.ndarray = field(default_factory=lambda: np.zeros(1))
-    qE_arr: np.ndarray = field(default_factory=lambda: np.zeros(1))
-
-
-def build_signals(env, signal, *, bs: float, hp, pv: float, wt: float, envlp) -> CoordSignals:
-    """从队列影子价、RPCD 信号与功率平衡构造一组共享信号。"""
-    cfg = env.cfg
-
-    qp = env._queue_shadow_prices()
-    qT_arr = np.asarray(env.queues.comfort, dtype=float).reshape(-1)
-    qE_arr = np.asarray(
-        env.queues.ev_deadline, dtype=float).reshape(-1)
-
-    if cfg.omit_signal == "D":
-        qp = dict(qp, qE=0.)
-        qE_arr = np.zeros_like(qE_arr)
-    elif cfg.omit_signal == "C":
-        qp = dict(qp, qC=0.)
-    rpcd = components(signal, float(qp["qE"]))
-
-    p_net0 = float(bs + np.sum(hp) + float(envlp.ev_must_ch_total) - pv - wt)
-    cap_scale = max(float(cfg.grid_contract_cap), 1.0)
-
-    return CoordSignals(
-        charge=float(signal.charge_score) if signal else 0.0,
-        discharge=float(signal.discharge_score) if signal else 0.0,
-        renewable=rpcd.R,
-        price=0. if cfg.omit_signal == "P" else rpcd.P,
-        mu_norm=0. if cfg.omit_signal == "C" else rpcd.C,
-        lowcarbon=0. if cfg.omit_signal == "C" else rpcd.lowcarbon,
-        highcarbon=0. if cfg.omit_signal == "C" else rpcd.highcarbon,
-        p_net0=p_net0,
-        surplus=0. if cfg.omit_signal == "R" else float(np.clip(-p_net0 / cap_scale, 0.0, 1.0)),
-        scarcity=0. if cfg.omit_signal == "R" else float(np.clip(p_net0 / cap_scale, 0.0, 1.0)),
-        d=rpcd.D,
-        qC=float(qp["qC"]),
-        qT=float(qp["qT"]),
-        qB=float(qp["qB"]),
-        qE=float(qp["qE"]),
-        qT_arr=qT_arr,
-        qE_arr=qE_arr,
-    )

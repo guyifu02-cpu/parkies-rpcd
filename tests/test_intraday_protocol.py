@@ -145,15 +145,3 @@ def test_intraday_rollout_energy_cost_carbon_and_events():
         r["comfort_violation"] = 0.
     m = summarize_trajectory(traj, env.cfg)
     assert m["comfort_violation_hours"] == 1 and m["comfort_violation"] == 2
-
-
-def test_v2g_cycle_cost_includes_losses_wear_and_limited_forecast():
-    from parkies.model.coordination.v2g import cycle_margin
-    cfg = _env(15).cfg
-    prices = np.full(96, .7)
-    prices[16] = 0.
-    assert cycle_margin(cfg, 0, prices) < 0
-    prices[15] = .38
-    expected = .7 - cfg.ev_deg_cost_dis - (.38 + cfg.ev_deg_cost_ch) / (cfg.ev_eta_ch * cfg.ev_eta_dis)
-    assert cycle_margin(cfg, 0, prices) == pytest.approx(expected)
-    assert expected > 0 and cycle_margin(cfg, 95, prices) < 0

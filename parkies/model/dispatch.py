@@ -43,10 +43,6 @@ def _prepare_actions(ctx: StepContext, intent: ActionState, res: ResourceState):
             _ch_max = max(1.0 - (_inflex_now - ctx.cfg.grid_peak_ref * 0.8) / (ctx.cfg.grid_peak_ref * 0.8), 0.0)
             ev_actions = [min(act, _ch_max) if act > 0 else act for act in ev_actions]
 
-    if ctx.cfg.aggregate_resource_action or not ctx.cfg.include_subsidy_action or not ctx.env.ev.n_types:
-        intent.subsidy_level = 0.0
-    else:
-        intent.subsidy_level = max(0.0, ctx.action[-1]) * ctx.cfg.subsidy_max
     return ev_actions
 
 
@@ -158,11 +154,10 @@ def _coordinate(
             ev_states=res.ev_states_pre,
             price=ctx.price,
             mu=carbon.mu,
-            subsidy=intent.subsidy_level,
             bes_floor=intent.pre_bes_envlp.bes_low,
         )
     charge, discharge = _coord._estimate_ev_step_power_by_type(
-        ctx.env, ctx.t, ev_actions, ctx.price, carbon.mu, intent.subsidy_level
+        ctx.env, ctx.t, ev_actions, ctx.price, carbon.mu
     )
     return ev_actions, np.sum(charge), np.sum(discharge)
 
@@ -217,7 +212,6 @@ def _project_safely(
             bes_required_now=res.bes_required_now,
             price=ctx.price,
             mu=carbon.mu,
-            subsidy=intent.subsidy_level,
             states=res.ev_states_pre,
             envelope=envlp,
         )
@@ -267,20 +261,17 @@ def _execute(
     )
     drive = ctx.env.ev_drive_by_type[:, ctx.t]
     res.soc_new, res.ec, res.ed, res.ec_pt, res.ed_pt = ctx.env.ev.step(
-        ev_actions, intent.subsidy_level, ctx.price, drive, ctx.cfg.dt, carbon.mu
+        ev_actions, ctx.price, drive, ctx.cfg.dt, carbon.mu
     )
 
 
 def _record_corrections(ctx: StepContext, intent: ActionState, res: ResourceState, audit: AuditState, baseline):
     intent.phase1_executed_dispatch_kw = _power_vector(res, baseline, res.ec, res.ed)
-    audit.phase1_raw_to_coord = ctx.env._diag_l1(
-        intent.phase1_decoded_actor_dispatch_kw, intent.phase2_coord_dispatch_kw
-    )
-    audit.phase1_coord_to_safe = ctx.env._diag_l1(intent.phase2_coord_dispatch_kw, intent.phase1_executed_dispatch_kw)
+    # 只剩总修正幅度（ActionCorrectionMagnitude）；raw→coord、coord→safe 分项已没有
+    # 任何结果表或测试读取，随诊断裁剪一起删除。
     audit.phase1_action_correction = ctx.env._diag_l1(
         intent.phase1_decoded_actor_dispatch_kw, intent.phase1_executed_dispatch_kw
     )
-    audit.phase1_correction_rate = 1.0 if audit.phase1_action_correction > 1e-6 else 0.0
 
 
 def _account_charging(ctx: StepContext, res: ResourceState, carbon: CarbonState):

@@ -1,18 +1,13 @@
-"""V2G 循环成本校验和 PureLyap 的市场前瞻。"""
+"""PureLyap 基线的市场前瞻。
+
+原 ``cycle_margin``（V2G 周期收益门槛）已随协调器经济决策一起删除：V2G 是否划算
+由 Actor 通过状态与奖励学习；该函数在删除前已无生产调用。``future_opportunity``
+仍被 PureLyap 基线使用，保留。
+"""
 
 from __future__ import annotations
 
 import numpy as np
-
-
-def cycle_margin(cfg, t, prices):
-    """每放出 1 kWh 的电价差额上界，扣除往返损失和双向磨损。
-
-    只取前瞻窗口内最低补能价。正值不保证车型届时接入，实际可行性由包络限制。
-    """
-    window = _lookahead(t, cfg.experiment.forecast_stop(t), cfg.ev_v2g_lookahead_window / cfg.dt)
-    refill = (float(np.min(prices[window])) + cfg.ev_deg_cost_ch) / (cfg.ev_eta_ch * cfg.ev_eta_dis)
-    return float(prices[t]) - cfg.ev_deg_cost_dis - refill
 
 
 def _lookahead(t: int, horizon: int, width: float) -> slice:

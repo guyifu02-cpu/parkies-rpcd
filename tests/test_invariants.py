@@ -277,7 +277,7 @@ def test_ev_discharge_reserves_driving_energy():
     fleet.soc[0] = start_soc
     actions = [-1.0] + [0.0] * (fleet.n_types - 1)
     drives = [drive] + [0.0] * (fleet.n_types - 1)
-    _soc_new, _ec, _ed, _ec_pt, ed_pt = fleet.step(actions, 0.0, 1.12, drives, cfg.dt, 0.5)
+    _soc_new, _ec, _ed, _ec_pt, ed_pt = fleet.step(actions, 1.12, drives, cfg.dt, 0.5)
     raw = start_soc - ed_pt[0] * cfg.dt / fleet.eta_dis - drive
     assert raw >= soc_min - 1e-6, (
         f"放电后 SOC={raw:.2f} 低于下限 {soc_min:.2f}：放电量未预留行驶能耗"

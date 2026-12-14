@@ -16,8 +16,6 @@ class RPCDConfig:
     renewable_net_margin_tol: float = 0.05
     unified_ges_coord_enabled: bool = True
     ges_bes_recover_margin_frac: float = 0.0
-    coord_qc_norm: float = 500.0
-    coord_qb_norm: float = 80.0
     coord_qev_norm: float = 80.0
     rpcd_carbon_queue_warm_start: float = 0.0
     rpcd_carbon_queue_daily_margin: float = 0.0
@@ -31,7 +29,6 @@ class RPCDConfig:
 class LyapunovConfig:
     """约束队列和漂移系数。"""
 
-    V_fast: float = 0.2
     V_medium: float = 0.8
     V_slow: float = 8.0
     peak_queue_eps: float = 300.0
@@ -42,7 +39,6 @@ class LyapunovConfig:
     ev_deadline_queue_eps: float = 0.002
     ev_deadline_queue_gain: float = 100.0
     ev_deadline_queue_decay: float = 0.65
-    use_grid_queue_in_core: bool = False
     lyapunov_enabled: bool = True    # True=LyDDPG, False=DDPG/TD3 (no drift)
     carbon_queue_eps: float = 2.0
     bes_queue_norm: float = 10.0
@@ -61,7 +57,6 @@ class LyapunovConfig:
 class SafetyConfig:
     """安全投影与长期服务开关。"""
 
-    long_term_service_projector: bool = True
     ly_safety_layer: bool = True
     safe_mode: str = "lite"
     gsaom_enabled: bool = True
@@ -94,10 +89,7 @@ class RewardConfig:
     cost_scale: float = 120.0
     comfort_scale: float = 1.0
     soc_scale: float = 45.0
-    ev_core_objective: bool = True
-    ev_price_reference: float = 0.38
     c_terminal: float = 1.5
-    c_safe: float = 3.0
     ev_deg_cost_dis: float = 0.12
     ev_deg_cost_ch: float = 0.03
     baseline_reward_mode: str = "instant_control_with_ev_user_service"
@@ -111,19 +103,9 @@ class RewardConfig:
     baseline_ev_v2g_action_tracking_w: float = 10.0
     soc_instant_w: float = 0.28
     action_smooth_w: float = 0.012
-    ev_pen_critical: float = 80.0
-    ev_pen_critical_thr: float = 0.25
-    ev_pen_low: float = 25.0
-    ev_pen_low_thr: float = 0.40
-    ev_pen_mid: float = 15.0
-    ev_pen_mid_thr: float = 0.70
-    ev_pen_high: float = 1.0
     ev_deg_cost_w: float = 1.0
     grid_peak_core_w: float = 0.35
     grid_ramp_core_w: float = 0.050
     bes_switch_w: float = 0.006
     coord_trim_penalty_w: float = 0.020
-    ev_deadline_cost_w: float = 0.0
-    ev_service_cost_w: float = 1.0
-    ev_dissat_w: float = 1.0
     hvac_soc_drift_w: float = 0.35

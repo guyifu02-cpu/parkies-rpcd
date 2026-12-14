@@ -14,7 +14,7 @@ def test_all_registered_cases_allow_both_config_profiles():
                 assert cfg.lyapunov_enabled == ly
                 if not ly:
                     assert not cfg.aggregate_resource_action
-                    assert not cfg.long_term_service_projector
+                    assert not cfg.ev_deadline_recoverability_guard
 
 
 def test_method_profile_is_consistent_with_overrides():

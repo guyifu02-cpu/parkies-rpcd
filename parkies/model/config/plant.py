@@ -93,7 +93,6 @@ class EVConfig:
     """异构车队、服务需求与 V2G 机会。"""
 
     ev_enabled: bool = False
-    include_subsidy_action: bool = False
     ev_deadline_recoverability_guard: bool = True
     ev_mobility_profile: str = "auto"  # A3 显式指定连接时段和出行能耗协议
     ev_stochastic: bool = False      # 是否启用 EV 到达/SOC 随机化
@@ -108,7 +107,6 @@ class EVConfig:
         ("bus", 20, 200, 60, 40, 0.8, 0.90, 0.3, 0.90, 0.5, 2.0, -1.5, 0.3, 0.3),
         ("logistic", 20, 80, 22, 15, 0.6, 0.50, 0.2, 0.90, 1.8, 0.3, -1.2, 0.6, 0.6),
     )
-    subsidy_max: float = 0.3
     ev_eta_ch: float = 0.92
     ev_eta_dis: float = 0.92
     ev_hard_soc_margin: float = 0.03

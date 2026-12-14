@@ -8,9 +8,10 @@
 
 1. 能在同一时刻由物理/投影直接保证的约束不再设虚拟队列（舒适队列已删除，
    舒适带由安全层 GSAOM 每步投影保证）。
-2. 保留的队列按原数学定义更新，其积压仍进入观测、影子价仍进协调器，
-   漂移里仍只有这几项跨时段累积约束。
-3. 指标列名一律不变（q_hvac 等列仍在，只是舒适队列恒为 0）。
+2. 保留的队列按原数学定义更新；进入决策的 4 个队列（bes/grid/ev_deadline/carbon）
+   积压仍进观测，漂移里仍只有这几项跨时段累积约束。ev_demand/peak 只留指标/诊断，
+   不再进观测；协调器不再消费队列影子价（影子价层已删除）。
+3. 指标列名一律不变（q_hvac 等列仍在，只是舒适队列恒为 0；补贴队列已整体删除）。
 """
 from __future__ import annotations
 
@@ -71,27 +72,36 @@ def test_core_queues_are_only_cross_period_accumulations():
     """核心队列只剩跨时段累积约束：恢复债务 / 服务欠账 / 碳预算累计。"""
     assert CORE_QUEUES == ("bes", "ev_deadline", "carbon")
     assert REMOVED_QUEUES == ("comfort",)
+    assert DIAG_QUEUES == ("ev_demand", "grid", "peak")
     assert set(CORE_QUEUES) | set(DIAG_QUEUES) | set(REMOVED_QUEUES) == {
-        "bes", "ev_deadline", "carbon", "ev_demand", "grid", "peak", "subsidy", "comfort",
+        "bes", "ev_deadline", "carbon", "ev_demand", "grid", "peak", "comfort",
     }
-    # 舒适队列的观测尺度必须一起删掉，避免留下无人引用的魔数。
-    assert "comfort" not in QUEUE_OBS_NORM
+    # 补贴队列已随补贴机制整体删除；舒适队列只留恒 0 占位，观测尺度一起删掉。
+    assert "comfort" not in QUEUE_OBS_NORM and "subsidy" not in QUEUE_OBS_NORM
+    # ev_demand / peak 只作指标与诊断，不再进观测，对应观测尺度一并删除。
+    assert "ev_demand" not in QUEUE_OBS_NORM and "peak" not in QUEUE_OBS_NORM
+    assert {"bes", "carbon_queue", "ev_deadline", "grid"} == set(QUEUE_OBS_NORM)
 
 
 def test_removed_comfort_queue_stays_zero(env):
-    """舒适队列已删除：字段只作恒 0 占位，不更新、不进快照、影子价为 0。"""
+    """舒适队列已删除：字段只作恒 0 占位，不更新、不进快照；影子价层也已删除。"""
     cfg, e = env
     e.reset()
     a = np.zeros(int(cfg.action_dim), dtype=float)
     for _ in range(3):
         e.step(a)
     assert np.all(np.asarray(e.queues.comfort, dtype=float) == 0.0)
-    assert e.queues.shadow_prices()["qT"] == 0.0
     assert "comfort" not in e.queues.snapshot()
+    assert not hasattr(e.queues, "shadow_prices"), "影子价只读视图应已删除"
+    assert not hasattr(e.queues, "subsidy"), "补贴队列应已整体删除"
 
 
-def test_observation_drops_comfort_backlog_but_keeps_cross_period_queues(env):
-    """观测里不再有舒适积压；保留队列的积压仍必须可见（否则方法失效）。"""
+def test_observation_keeps_only_decision_queues(env):
+    """观测只保留 4 个进决策的队列：bes/grid/ev_deadline/carbon。
+
+    舒适（已删）、ev_demand、peak 不进决策，其积压不得改变观测，否则策略会被
+    与决策无关的积压干扰；而保留的 4 个队列必须可见（否则闭环反馈失效）。
+    """
     cfg, e = env
     e.reset()
     nq = cfg.n_clusters if e.use_clusters else cfg.n_buildings
@@ -99,15 +109,17 @@ def test_observation_drops_comfort_backlog_but_keeps_cross_period_queues(env):
     assert np.array_equal(base, _obs_with_queue(e, comfort=np.full(nq, 7.0))), (
         "舒适积压不得再进入观测"
     )
-    assert not np.array_equal(base, _obs_with_queue(e, bes=50.0)), (
-        "保留的 BES 恢复债务必须仍在观测里"
+    assert np.array_equal(base, _obs_with_queue(e, ev_demand=[30.0] * e.ev.n_types)), (
+        "ev_demand 只留诊断，不得进入观测"
     )
-    assert not np.array_equal(base, _obs_with_queue(e, carbon=100.0)), (
-        "保留的碳预算积压必须仍在观测里"
+    assert np.array_equal(base, _obs_with_queue(e, peak=40.0)), (
+        "peak 只留诊断，不得进入观测"
     )
-    assert not np.array_equal(base, _obs_with_queue(e, ev_deadline=[30.0] * e.ev.n_types)), (
-        "保留的 EV 截止服务欠账必须仍在观测里"
-    )
+    for kwargs in (dict(bes=50.0), dict(carbon=100.0), dict(grid=30.0),
+                   dict(ev_deadline=[30.0] * e.ev.n_types)):
+        assert not np.array_equal(base, _obs_with_queue(e, **kwargs)), (
+            f"进入决策的队列积压必须在观测里可见：{list(kwargs)}"
+        )
 
 
 def test_drift_only_contains_cross_period_queues(env):
@@ -118,41 +130,57 @@ def test_drift_only_contains_cross_period_queues(env):
             "ev_deadline": [40.0, 0.0, 0.0, 0.0]}
     common = dict(n_ev_types=e.ev.n_types, ev_deadline_norm_mean=0.02,
                   hvac_arrival=np.zeros(3), bes_pressure=0.5, bes_eps_eff=0.02,
-                  em=300.0, carbon_queue_quota=500.0,
-                  inflex_gb=100.0, bs=600.0, carbon_load=e.carbon_load)
+                  em=300.0, carbon_queue_quota=500.0, carbon_load=e.carbon_load)
     d = e.queues.drift(prev, cfg=cfg, **common)
     assert d["dcomfort"] == 0.0
+    assert "dg" not in d and "dpeak" not in d, "电网/峰值漂移扩展已删除"
     assert d["d_coupled"] == pytest.approx(d["dbes"] + d["dev"] + d["dca"], abs=1e-12)
 
 
-def test_retained_shadow_prices_reach_coordinator(env):
-    """保留队列的影子价仍进协调器；删除队列的影子价恒为 0。"""
-    from parkies.model.coordination.signals import build_signals
+def test_coordinator_does_not_consume_queue_backlog(env):
+    """协调器不再消费队列影子价：改队列积压不得改变同预算下的分配结果。
+
+    旧实现由 build_signals 把 qB/qC/qE 影子价塞进候选打分；W3 之后协调器只做
+    "紧迫度 × 预算份额"排序与物理投影，影子价层（queues.shadow_prices /
+    build_signals）已删除。本用例把这条契约变成可执行断言。
+    """
+    from parkies.model.coordination import marginal as M
+    from parkies.model.resources import hvac as H
 
     cfg, e = env
     e.reset()
-    e.queues.bes = 100.0
-    e.queues.ev_deadline = [40.0] * e.ev.n_types
-    e.queues.carbon = 500.0
-    sp = e.queues.shadow_prices()
-    assert sp["qB"] > 0.0 and sp["qE"] > 0.0 and sp["qC"] > 0.0
-    assert sp["qT"] == 0.0
-
     t = 0
     d = e.data
     bs = float(d["base"][:, t].sum())
     pv = float(d["pv"][t])
     wt = float(e.wt_power[t])
+    tmin, tmax = H.comfort_bounds(e, t)
+    hp = np.asarray(H.comfort_neutral_baseline_power(e, t, np.asarray(tmin), np.asarray(tmax)))
     mu = float(e._grid_mu(t, pv, wt, bs + 1.0))
     sig = e.carbon_load.signal(e, t, price=float(d["price"][t]), mu=mu,
-                               base_load=bs, hvac_load=0.0, renewable=pv + wt)
-    hp = np.zeros(cfg.n_buildings)
-    envlp = e.ges_env.compute(e, t, hp, signal=sig)
-    coord = build_signals(e, sig, bs=bs, hp=hp, pv=pv, wt=wt, envlp=envlp)
-    assert coord.qB == pytest.approx(sp["qB"])
-    assert coord.qE == pytest.approx(sp["qE"])
-    assert coord.qC == pytest.approx(sp["qC"])
-    assert coord.qT == 0.0
+                               base_load=bs, hvac_load=float(hp.sum()), renewable=pv + wt)
+    intent = {"hvac_ch": 0.3, "hvac_dis": 0.0, "bes_ch": 0.4, "bes_dis": 0.0,
+              "ev_flex": 0.3, "ev_v2g": 0.2}
+
+    def run():
+        out = M.marginal_algorithm(
+            e, t, bs, hp, pv, wt, 0.0, 0.0, [0.0] * e.ev.n_types,
+            signal=sig, hvac_enabled=True, comfort_on=True, hvac_min=0.0,
+            intent=dict(intent),
+        )
+        return np.asarray(out[0], dtype=float), float(out[1]), float(out[2]), [float(x) for x in out[3]]
+
+    e.queues.bes, e.queues.carbon = 0.0, 0.0
+    e.queues.ev_deadline = [0.0] * e.ev.n_types
+    base = run()
+    e.queues.bes, e.queues.carbon = 100.0, 500.0
+    e.queues.ev_deadline = [40.0] * e.ev.n_types
+    altered = run()
+    for x, y in zip(base, altered):
+        np.testing.assert_allclose(x, y, atol=1e-12)
+    assert not hasattr(e.queues, "shadow_prices"), "影子价只读视图应已删除"
+    import parkies.model.coordination.signals as sig_mod
+    assert not hasattr(sig_mod, "build_signals"), "协调信号层应只剩 RPCD 信号本身"
 
 
 def test_metric_columns_keep_queue_names(env):

@@ -1,12 +1,11 @@
 """EV 资源模型，统一计算离站服务、可调能力和充放电边界。"""
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 
 import numpy as np
 
 from parkies.model.config.protocol import queue_coefficients
-from parkies.core.numeric import clip as _clip, quantile as _quantile
 from parkies.model.resources import hvac as _hvac_res
 from parkies.model.resources.ev_state import (
     EVControlState, MobilityProfile, RecoveryWindow, VehicleState, compute_state, project_ratio,
@@ -158,119 +157,6 @@ class EVController:
                  + 0.10 * carbon_component)
         return float(np.clip(score, 0.0, 1.0))
 
-    # ---------- teacher ----------
-    def teacher_action(self, env, t: int, i: int, price: float, mu: float,
-                       price_low: float, price_high: float,
-                       carbon_low: float = 0.48, carbon_high: float = 0.58,
-                       renewable_score: float = 0.0,
-                       low_renewable: bool = False,
-                       high_renewable: bool = False, *, state=None) -> Tuple[float, EVControlState, Dict[str, float]]:
-        """Soft RPCD teacher action for one EV type.
-
-        Deadline service dominates.  When service is safe, high price/high carbon
-        can produce mild V2G even if renewable is not extremely low; low renewable
-        simply strengthens the signal.
-
-        """
-        cfg = env.cfg
-        st = self.state(env, t, i) if state is None else state
-        if not st.available:
-            return 0.0, st, {"reason": "unavailable"}
-
-        must_p = st.urgent_kw
-        if must_p > 1e-6:
-            return _clip(max(0.30, must_p / max(st.p_ch, 1e-6)), 0.0, 1.0), st, {"reason": "urgent_deadline"}
-
-        low_price = price <= price_low
-        high_price = price >= price_high
-        low_carbon = mu <= carbon_low
-        high_carbon = mu >= carbon_high
-
-        # Charge when low-price/low-carbon/renewable is favorable and there is a
-        # real service gap.  This is guidance only; allocation may cap it.
-        charge_priority = 0.0
-        if low_price:
-            charge_priority += 0.25
-        if low_carbon:
-            charge_priority += 0.20
-        if high_renewable:
-            charge_priority += 0.30 + 0.15 * float(np.clip(renewable_score, 0.0, 1.0))
-        if t * cfg.dt < 7 or t * cfg.dt >= 22:
-            charge_priority += 0.08
-        if charge_priority > 0.25 and st.service_deficit > 0.04 * st.cap:
-            strength = 0.12 + 0.42 * min(1.0, st.service_deficit / max(0.30 * st.cap, 1.0)) + 0.18 * float(np.clip(renewable_score, 0.0, 1.0))
-            return _clip(strength, 0.10, 0.80), st, {"reason": "rpc_charge"}
-
-        # V2G at high-price and high-carbon hours if service margin is healthy.
-        # Low renewable is no longer a hard gate; it amplifies the V2G strength.
-        v2g_trigger_margin = float(getattr(cfg, "ev_teacher_v2g_margin", 0.015)) * st.cap
-        if high_price and high_carbon and st.v2g_margin > v2g_trigger_margin:
-            soc_margin = _clip(st.v2g_margin / max(0.35 * st.cap, 1.0), 0.0, 1.0)
-            carbon_pressure = _clip((mu - carbon_high) / max(0.80 - carbon_high, 1e-6), 0.0, 1.0)
-            price_pressure = _clip((price - price_high) / max(1.20 - price_high, 1e-6), 0.0, 1.0)
-            renewable_release = 1.0 - float(np.clip(renewable_score, 0.0, 1.0))
-            driver = max(carbon_pressure, price_pressure, 0.35 * renewable_release)
-            strength = 0.10 + 0.42 * soc_margin * max(driver, 0.25)
-            max_by_reserve = st.v2g_margin * env.ev.eta_dis / max(st.p_dis * cfg.dt, 1e-6)
-            return -_clip(min(strength, max_by_reserve), 0.0, 0.65), st, {"reason": "v2g_price_carbon"}
-
-        return 0.0, st, {"reason": "idle"}
-
-    def teacher_actions(self, env, t: int, price: float = None, mu: float = None, signal=None, *, states=None):
-        """生成教师动作：基于前瞻/规则给出安全参考动作，用于安全行为克隆。
-
-        """
-        d = env.data
-        cfg = env.cfg
-        tt = min(t, cfg.horizon - 1)
-        price = float(d["price"][tt]) if price is None else float(price)
-        pv = float(d["pv"][tt])
-        wt = float(getattr(env, "wt_power", np.zeros(cfg.horizon))[tt])
-        bs = float(d["base"][:, tt].sum())
-        if mu is None:
-            mu = float(env._grid_mu(tt, pv, wt, bs + 1.0)) if hasattr(env, "_grid_mu") else float(env.carbon.mu_grid(pv, wt, bs + 1.0))
-        stop = cfg.experiment.forecast_stop(tt)
-        pl = _quantile(d["price"][:stop], 0.35, 0.45)
-        ph = _quantile(d["price"][:stop], 0.70, 0.80)
-        try:
-            _pv = np.asarray(d.get("pv", []), dtype=float)
-            _base = np.asarray(d.get("base", []), dtype=float)
-            _base_sum = _base.sum(axis=0) if _base.ndim == 2 else _base
-            _wt = np.asarray(getattr(env, "wt_power", np.zeros_like(_pv)), dtype=float)
-            _mu_prof = np.asarray([
-                (env._grid_mu(k, float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0)
-                 if hasattr(env, "_grid_mu") else env.carbon.mu_grid(float(_pv[k]), float(_wt[k]), float(_base_sum[k]) + 1.0))
-                for k in range(min(stop, len(_pv), len(_wt), len(_base_sum)))
-            ], dtype=float)
-            cl = _quantile(_mu_prof, 0.35, 0.48)
-            ch = _quantile(_mu_prof, 0.70, 0.58)
-        except Exception:
-            cl, ch = 0.48, 0.58
-        cl = float(cfg.carbon_mu_low if cfg.carbon_mu_low is not None else cl)
-        ch = float(cfg.carbon_mu_high if cfg.carbon_mu_high is not None else ch)
-        states = states if states is not None else self.all_states(env, t)
-        if signal is None and hasattr(env, "carbon_load"):
-            try:
-                hvac_base_for_r = _hvac_res._hvac_neutral_baseline_sum(env, t) if bool(cfg.hvac_base_in_renewable_signal) else 0.0
-                ev_must_for_r = self.must_charge_power_total(env, t, states=states) if bool(cfg.ev_must_charge_in_renewable_signal) else 0.0
-                signal = env.carbon_load.signal(env, t, price=price, mu=mu, base_load=bs,
-                                                 hvac_load=hvac_base_for_r, renewable=pv + wt,
-                                                 ev_must_charge=ev_must_for_r)
-            except Exception:
-                signal = None
-        renewable_score = float(getattr(signal, "renewable_score", 0.0)) if signal is not None else 0.0
-        low_renewable = bool(getattr(signal, "low_renewable", False)) if signal is not None else False
-        high_renewable = bool(getattr(signal, "high_renewable", False)) if signal is not None else False
-        acts, meta = [], []
-        for i in range(env.ev.n_types):
-            a, _, m = self.teacher_action(env, t, i, price, mu, pl, ph, cl, ch,
-                                           renewable_score=renewable_score,
-                                           low_renewable=low_renewable,
-                                           high_renewable=high_renewable, state=states[i])
-            acts.append(a)
-            meta.append(m)
-        return np.asarray(acts, dtype=np.float32), states, meta
-
     # ---------- queues / metrics ----------
     def deadline_queue_next(self, q_prev: float, st: EVControlState) -> float:
         """Update the EV service virtual queue.
@@ -292,30 +178,27 @@ class EVController:
         return float(np.mean([st.deadline_deficit / max(st.cap, 1.0) for st in states]))
 
     def state_features(self, states: List[EVControlState], *, hide_deadline=False) -> List[float]:
-        """Per-type EV features for scenario generalization.
+        """逐车型最小充分特征（5 维/车型）：可用性、SOC、服务缺口、可放余量、剩余时间。
 
-        These features expose the actual structure that changes in E3: availability,
-        power/capacity ratio, target SOC, hard SOC floor, deadline deficit and V2G
-        margin.
+        其余 12 维（可用窗口、未来行程/恢复量、目标/下限、功率/容量等静态常数、
+        deadline_deficit/laxity/recoverability 等 E_low 的中间推导）要么是静态类型
+        参数、要么可由这 5 维与硬边界 E_low 推出，故从观测中删除。
+        D 消融（hide_deadline）屏蔽所有由行程和离站目标推算的服务信号：缺口、
+        V2G 余量、剩余时间置 0，只保留可用性与 SOC；物理可行域仍按真实行程计算。
         """
         feat = []
         for st in states:
             cap = max(st.cap, 1.0)
             feat.append(float(st.available))
-            # D 消融屏蔽所有由行程和离站目标推算的服务信号，物理可行域仍按真实行程计算。
-            feat += [0.] * 11 if hide_deadline else [
-                st.remaining_now / 24., st.remaining_future / 24., st.future_drive / cap,
-                st.future_recover / cap, st.deadline_recover / cap, st.need / cap,
-                st.deadline_deficit / cap, st.laxity_norm, st.recoverability_pressure,
-                st.service_deficit / cap, st.v2g_margin / cap,
-            ]
-            feat += [
-                st.p_ch / cap,
-                st.p_dis / cap,
-                st.target / cap,
-                st.soc_min / cap,
-                st.soc_ratio,
-            ]
+            feat.append(float(st.soc_ratio))
+            if hide_deadline:
+                feat += [0.0, 0.0, 0.0]
+            else:
+                feat += [
+                    float(st.need / cap),
+                    float(st.v2g_margin / cap),
+                    float(min(st.remaining_now, 24.0) / 24.0),
+                ]
         return feat
 
 

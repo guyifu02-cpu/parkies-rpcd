@@ -79,12 +79,12 @@ class UnifiedGSAOM:
     def project_carbon(self, t: int, base_load: float, hvac_power, pv: float, wt: float,
                        bes_charge_kw: float, bes_discharge_kw: float, ev_actions,
                        *, bes_required_now: float = 0.0, price: float = 0.0, mu: float = 0.5,
-                       subsidy: float = 0., states=None, envelope=None):
+                       states=None, envelope=None):
         return project_carbon(self.env,
             t, base_load, hvac_power, pv, wt, bes_charge_kw, bes_discharge_kw, ev_actions,
             bes_required_now=bes_required_now,
             price=price,
-            mu=mu, subsidy=subsidy, states=states, envelope=envelope,
+            mu=mu, states=states, envelope=envelope,
         )
 
     @staticmethod
@@ -510,7 +510,7 @@ def project_hvac(env, t: int, hp, *, hvac_enabled: bool = True,
 
 def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
                                 bc: float, bd: float, ev_actions: list[float],
-                                bes_required_now: float, price: float, mu: float, subsidy: float = 0., states=None,
+                                bes_required_now: float, price: float, mu: float, states=None,
                                 envelope=None):
     """GSAOM.project_carbon: carbon remaining-budget projection.
 
@@ -549,7 +549,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
         return hp, float(bc), float(bd), list(ev_actions), diag
 
     ev_actions = [float(x) for x in list(ev_actions)]
-    ch0, dis0 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
+    ch0, dis0 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
     grid0 = max(float(bs + float(np.sum(hp)) + float(bc) + float(np.sum(ch0)) - float(pv) - float(wt) - float(bd) - float(np.sum(dis0))), 0.0)
     mu_eff = max(float(mu), float(cfg.gsaom_carbon_guard_min_mu))
     em0 = mu_eff * grid0 * float(cfg.dt)
@@ -637,7 +637,7 @@ def project_carbon(env, t: int, bs: float, hp, pv: float, wt: float,
             diag["CarbonGuardBESChargeTrimKW"] += float(red)
             need_kw -= float(red)
 
-    ch1, dis1 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu, subsidy)
+    ch1, dis1 = _coord._estimate_ev_step_power_by_type(env, t, ev_actions, price, mu)
     grid1 = max(float(bs + float(np.sum(hp)) + float(bc) + float(np.sum(ch1)) - float(pv) - float(wt) - float(bd) - float(np.sum(dis1))), 0.0)
     em1 = mu_eff * grid1 * float(cfg.dt)
     diag["CarbonGuardPredEmissionAfter"] = float(em1)
