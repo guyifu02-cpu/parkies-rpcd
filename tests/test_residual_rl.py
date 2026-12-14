@@ -80,8 +80,8 @@ def test_agent_declares_reference_width_only_when_residual_is_on():
     from parkies.agents.ddpg import DDPGConfig
 
     cfg, _ = _env(residual_rl=True)
-    acfg = DDPGConfig.from_cfg(cfg, safe_bc=True)
+    acfg = DDPGConfig.from_cfg(cfg, proposed=True)
     assert acfg.residual_rl is True
     assert acfg.ref_dim == 3
     cfg_off, _ = _env(residual_rl=False)
-    assert DDPGConfig.from_cfg(cfg_off, safe_bc=True).ref_dim == 0
+    assert DDPGConfig.from_cfg(cfg_off, proposed=True).ref_dim == 0

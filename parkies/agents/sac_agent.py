@@ -96,7 +96,7 @@ class SACAgent(AgentBase):
         return None
 
     def _update(self) -> Dict[str, float]:
-        batch, _ = self._sample()
+        batch = self._sample()
         with torch.no_grad():
             ns = batch.next_states
             na, nlogp, _ = self.policy.sample(ns)

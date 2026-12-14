@@ -5,7 +5,7 @@
 
     agent.act(state, explore)                  -> np.ndarray   [-1,1]、float32、长度 action_dim
     agent.update()                             -> dict | None  一步梯度更新 + 诊断量
-    agent.push(s, a, r, ns, done, drift, meta)                 写入回放池
+    agent.push(s, a, r, ns, done, drift)                       写入回放池
     agent.save(path, episode=, metrics=) / agent.load(path)    检查点
 
 子类声明权重名称并实现动作和梯度更新。
@@ -34,7 +34,6 @@ class AgentBase:
     update_steps: int = 0
 
     network_names: tuple[str, ...] = ()
-    uses_supervision = False
 
     def __init__(self, action_dim, cfg):
         self.cfg = cfg
@@ -56,10 +55,9 @@ class AgentBase:
         for key in self.network_names:
             getattr(self, key).load_state_dict(state[key])
 
-    def _sample(self, *, targets=False):
-        arrays, meta = self.buf.training_batch(self.cfg.batch_size, targets=targets)
-        batch = Batch(*(torch.as_tensor(x, dtype=torch.float32, device=self.device) for x in arrays))
-        return batch, meta
+    def _sample(self):
+        arrays = self.buf.training_batch(self.cfg.batch_size)
+        return Batch(*(torch.as_tensor(x, dtype=torch.float32, device=self.device) for x in arrays))
 
     # ------------------------------------------------------------------
     # 统一对外接口
@@ -79,11 +77,10 @@ class AgentBase:
         self.last_update_info = self._update()
         return dict(self.last_update_info)
 
-    def push(self, s, a, r, ns, done, drift=None,
-             meta: Optional[Dict[str, Any]] = None) -> None:
+    def push(self, s, a, r, ns, done, drift=None) -> None:
         if np.shape(a) != (self.action_dim,) or not all(np.isfinite(x).all() for x in (s, a, r, ns)):
             raise ValueError("Invalid replay transition")
-        self.buf.push(s, a, r, ns, done, drift=drift, meta=meta)
+        self.buf.push(s, a, r, ns, done, drift=drift)
 
     def save(self, path, *, episode: int = 0,
              metrics: Optional[Dict[str, Any]] = None) -> None:

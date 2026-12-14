@@ -11,7 +11,6 @@ from parkies.agents.registry import build_agent
 from parkies.model.config import CampusConfig
 from parkies.metrics.schema import CURVE_COLUMNS
 from .checkpoint import CheckpointSelection, final_same_seed_metrics, validate_agent_v72
-from .supervision import replay_payload
 from .io import write_rows_csv
 from .policies import apply_action_experiment_constraints
 from .setup import make_env, set_global_seed
@@ -30,8 +29,7 @@ def _run_episode(agent, episode, env):
         raw = np.asarray(raw, dtype=float)
         action = apply_action_experiment_constraints(raw, env)
         next_state, reward, done, info = env.step(action)
-        meta = replay_payload(raw, info) if agent.uses_supervision else None
-        agent.push(state, action, reward, next_state, done, info.get("d_components"), meta=meta)
+        agent.push(state, action, reward, next_state, done, info.get("d_components"))
         agent.update()
         trajectory.append(info)
         state = next_state
