@@ -7,7 +7,7 @@ from math import isfinite
 class Config:
     dt: float = 1.0           # h
     grid_limit: float = 1050.0  # kW
-    quota: float = 6500.0     # kg CO2 / day
+    quota: float = 5100.0     # kg CO2 / day
     carbon_price: float = .08  # 元/kg CO2
     curtail_price: float = .15  # 元/kWh
     bes_wear: float = .04     # 元/kWh 吞吐

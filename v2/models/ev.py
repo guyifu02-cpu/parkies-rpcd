@@ -47,6 +47,7 @@ class EVFleet:
                     self.energy[i], self.dt, self.eta, c.rating,
                     .15 * c.capacity, .95 * c.capacity, c.target * c.capacity,
                     c.departure - (t + 1) * self.dt, exact=False)
+        limits[np.abs(limits) < 1e-9] = 0.
         return limits
 
     @staticmethod
@@ -54,7 +55,7 @@ class EVFleet:
         low, high = limits.T
         # 存在刚性补能时禁止全车队反送，避免内部对冲掩盖吞吐量。
         must = np.maximum(low, 0.).sum()
-        return float(must if must > 1e-9 else low.sum()), float(must), float(high.sum())
+        return float(must if must > 0. else low.sum()), float(must), float(high.sum())
 
     def bounds(self, t):
         return self._aggregate(self._limits(t))

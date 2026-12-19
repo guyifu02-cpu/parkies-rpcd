@@ -25,10 +25,10 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["parkies*"]
+include = ["parkies*", "v2*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "v2/tests"]
 filterwarnings = [
     "ignore:KMeans is known to have a memory leak:UserWarning",
 ]
