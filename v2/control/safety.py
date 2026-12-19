@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def project(coordinated, bounds, cap):
+def project(coordinated, bounds, cap, *, net=None):
     """返回执行功率和不可避免的超限量（kW）。区间已包含设备恢复要求。"""
     power = np.asarray(coordinated, float)
     box = np.asarray(bounds, float)
@@ -26,4 +26,9 @@ def project(coordinated, bounds, cap):
             else:
                 right = mid
         result = (power - right).clip(low, high)
+    # 禁止反送时，不为弃电而主动放电。终端恢复要求的强制放电仍保留。
+    if net is not None and net + result.sum() < 0:
+        relief = np.maximum(0., np.minimum(high, 0.) - result)
+        if relief.sum() > 0:
+            result += relief * min(1., (-net - result.sum()) / relief.sum())
     return result, 0.

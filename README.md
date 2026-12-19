@@ -1,3 +1,9 @@
+# RPCD-LyDDPG V2 独立重写分支
+
+新实现位于 [v2/](v2/README.md)，从仓库根目录运行 `python -m v2 smoke`。训练、复评和安全边界见 [V2 使用说明](v2/README.md)。下文为保留的旧版工程说明。
+
+---
+
 # parkies — RPCD-LyDDPG
 
 园区综合能源系统（Park IES）中 EV 车队有序充电调度的强化学习实现，论文第 4 章配套代码。

@@ -66,8 +66,8 @@ class CampusEnv:
         if t >= c.horizon:
             raise RuntimeError("Episode finished, call reset()")
         request, coord = coordinate(action, self.bounds, self.rpcd, self.q, self.cap)
-        power, shortfall = project(coord, self.bounds, self.cap)
-        info = settle(c, self.net[t], power, d.price[t], d.mu[t], self.emitted)
+        power, shortfall = project(coord, self.bounds, self.cap, net=self.net[t])
+        info = settle(c, self.net[t], power, d.price[t], d.mu[t], self.emitted, d.pv[t] + d.wind[t])
         self.emitted += info["emission"]
         comfort, bes_gap, ev_gap = [dev.step(t, p) for dev, p in zip(self.devices, power)]
         self.t += 1
