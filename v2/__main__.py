@@ -11,15 +11,14 @@ from .evaluate import rollout
 def main():
     parser = argparse.ArgumentParser(description="RPCD-LyDDPG V2")
     parser.add_argument("mode", choices=["smoke", "train", "evaluate"])
-    parser.add_argument("--minutes", type=int, choices=(15, 60), default=60)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--path", type=Path)
     parser.add_argument("--quota", type=float, default=Config.quota)
     args = parser.parse_args()
-    cfg = Config(dt=args.minutes / 60, quota=args.quota)
+    cfg = Config(quota=args.quota)
     env = CampusEnv(cfg)
-    path = args.path or Path(f"runs/v2/{args.minutes}min_s{args.seed}.pt")
+    path = args.path or Path(f"runs/v2/15min_s{args.seed}.pt")
     if args.mode == "smoke":
         result = {name: rollout(env, lambda obs: [a] * 3, args.seed)
                   for name, a in (("neutral", 0.), ("release", -1.), ("absorb", 1.))}

@@ -16,8 +16,12 @@ def validate(agent, env, episode):
                 cost=sum(costs) / len(costs), episode=episode, seeds=list(VALIDATION))
 
 
-def train(cfg, episodes, seed, out):
-    """每十回合及最后一回合评估，先比较达标日数，再比较日均净成本。"""
+def train(cfg, episodes, seed, out, agent_cls=DDPG):
+    """每十回合及最后一回合评估，先比较达标日数，再比较日均净成本。
+
+    agent_cls 只需实现与 DDPG 相同的 act/learn/save/load 接口，
+    因此 TD3 与 SAC 可以直接进入同一套验证日选型流程。
+    """
     from .env import CampusEnv
 
     if episodes < 1:
@@ -30,7 +34,7 @@ def train(cfg, episodes, seed, out):
             day += 1
         obs = env.reset(day)
         if episode == 1:
-            agent = DDPG(len(obs), seed)
+            agent = agent_cls(len(obs), seed)
         day += 1
         for _ in range(cfg.horizon):
             action = agent.act(obs, explore=True)

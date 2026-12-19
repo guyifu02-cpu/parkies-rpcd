@@ -6,7 +6,8 @@ from v2.env import CampusEnv
 from v2.evaluate import rollout
 
 
-@pytest.mark.parametrize("dt", [1., .25])
+# 本分支只做 15 分钟调度，Config 只接受 dt=0.25（horizon=96），小时路径已删除。
+@pytest.mark.parametrize("dt", [.25])
 @pytest.mark.parametrize("mode", ["random", "absorb", "release", "neutral"])
 def test_dispatch_day(dt, mode):
     cfg = Config(dt)

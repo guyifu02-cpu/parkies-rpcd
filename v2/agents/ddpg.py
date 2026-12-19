@@ -7,11 +7,31 @@ import torch
 from torch import nn
 
 
-def _mlp(inputs, outputs):
+def mlp(inputs, outputs):
+    """两层 64 隐单元的感知机，DDPG、TD3 与 SAC 共用同一结构。"""
     return nn.Sequential(
         nn.Linear(inputs, 64), nn.ReLU(), nn.Linear(64, 64), nn.ReLU(),
         nn.Linear(64, outputs),
     )
+
+
+class Replay:
+    """定长环形经验池，行内依次为状态、动作、奖励、后继状态和终止标志。"""
+
+    def __init__(self, widths, capacity=50_000):
+        self.widths = tuple(int(w) for w in widths)
+        self.capacity = int(capacity)
+        self.buffer = np.empty((self.capacity, sum(self.widths)), dtype=np.float32)
+        self.count = 0
+
+    def push(self, row):
+        self.buffer[self.count % self.capacity] = row
+        self.count += 1
+
+    def sample(self, rng, batch):
+        """在已有样本中无放回抽取，抽样器由调用方传入以固定随机数顺序。"""
+        idx = rng.choice(min(self.count, self.capacity), batch, replace=False)
+        return self.buffer[idx]
 
 
 class DDPG:
@@ -19,16 +39,24 @@ class DDPG:
         self.rng = np.random.default_rng(seed)
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(seed)
-            self.actor = nn.Sequential(_mlp(state_dim, 3), nn.Tanh())
-            self.critic = _mlp(state_dim + 3, 1)
+            self.actor = nn.Sequential(mlp(state_dim, 3), nn.Tanh())
+            self.critic = mlp(state_dim + 3, 1)
         self.target_actor = deepcopy(self.actor).requires_grad_(False)
         self.target_critic = deepcopy(self.critic).requires_grad_(False)
         self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=1e-4)
         self.critic_opt = torch.optim.Adam(self.critic.parameters(), lr=1e-3)
         self.widths = (state_dim, 3, 1, state_dim, 1)
-        self.replay = np.empty((50_000, sum(self.widths)), dtype=np.float32)
-        self.count = 0
+        self.replay = Replay(self.widths)
         self.validation = {}
+
+    @property
+    def count(self):
+        """已写入经验池的交互数。"""
+        return self.replay.count
+
+    @count.setter
+    def count(self, value):
+        self.replay.count = int(value)
 
     @torch.no_grad()
     def act(self, obs, explore=False):
@@ -42,12 +70,11 @@ class DDPG:
         row = np.concatenate((obs, action, [reward], next_obs, [done]))
         if not np.isfinite(row).all():
             raise ValueError("Non-finite experience")
-        self.replay[self.count % len(self.replay)] = row
-        self.count += 1
-        if self.count < 32:
+        self.replay.push(row)
+        if self.replay.count < 32:
             return
-        idx = self.rng.choice(min(self.count, len(self.replay)), 32, replace=False)
-        s, a, r, ns, terminal = torch.from_numpy(self.replay[idx]).split(self.widths, dim=1)
+        batch = self.replay.sample(self.rng, 32)
+        s, a, r, ns, terminal = torch.from_numpy(batch).split(self.widths, dim=1)
         with torch.no_grad():
             q_next = self.target_critic(torch.cat((ns, self.target_actor(ns)), dim=1))
             target = r + gamma * (1 - terminal) * q_next
