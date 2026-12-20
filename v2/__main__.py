@@ -1,6 +1,7 @@
-"""python -m v2 smoke | train | evaluate"""
+"""python -m v2 smoke | train | evaluate | figures"""
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from .config import Config
@@ -9,8 +10,12 @@ from .evaluate import rollout
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "figures":
+        # 成图入口在分析层，本文件只做转发，参数原样交给它。
+        from .analysis.figures import main as figures_main
+        raise SystemExit(figures_main(sys.argv[2:]))
     parser = argparse.ArgumentParser(description="RPCD-LyDDPG V2")
-    parser.add_argument("mode", choices=["smoke", "train", "evaluate"])
+    parser.add_argument("mode", choices=["smoke", "train", "evaluate", "figures"])
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--path", type=Path)
