@@ -1,0 +1,28 @@
+{
+  "case_id": "summer_01",
+  "time": {"da_h":1, "id_h":0.25, "window_h":4, "profile_day_1based":218},
+  "grid": {"buy_max_kW":6400, "sell_max_kW":4400, "gas_max_kW_LHV":12000},
+  "market": {
+    "buy_CNY_kWh":[0.42,0.42,0.42,0.42,0.42,0.42,0.42,0.72,0.72,0.72,0.72,1.40,1.40,1.40,0.72,0.72,0.72,1.40,1.40,1.40,1.40,0.42,0.42,0.42],
+    "sell_CNY_kWh":0.35, "gas_CNY_kWh_LHV":0.30, "curtail_CNY_kWh":0.20,
+    "om_CNY_kWh":{"wind":0.02,"pv":0.02,"chp_e_plus_heat":0.052,"boiler_heat":0.02,"p2g_in":0.075,"bes_throughput":0.01,"hvac_deviation":0.006,"ev_throughput":0.008,"ev_discharge_extra":0.01}
+  },
+  "carbon": {
+    "grid_base_kg_kWh":0.58,"gas_kg_kWh_LHV":0.202,"grid_allowance_kg_kWh":0.55,"gas_allowance_kg_kWh_LHV":0.19,
+    "base_CNY_kg":0.20,"step_kg":5000,"penalty_growth":0.25,"reward_ratio":0.48,"reward_discount":0.45,"reward_floor":0.15,"reward_cap_CNY":1200
+  },
+  "chp":{"min_kWe":780,"max_kWe":2600,"heat_per_electric":0.667,"gas_per_electric":2.22,"ramp_kWe_h":1600,"min_up_h":2,"min_down_h":2,"start_CNY":400,"stop_CNY":150},
+  "boiler":{"min_kWth":900,"max_kWth":3000,"eta":0.95,"ramp_kWth_h":2000,"min_up_h":1,"min_down_h":1,"start_CNY":8,"stop_CNY":4},
+  "p2g":{"min_kWe":300,"max_kWe":1500,"eta":0.70,"ramp_kWe_h":900,"min_up_h":1,"min_down_h":1,"start_CNY":120,"stop_CNY":60,"co2_kg_kWh_gas":0.198},
+  "ccs":{"scope":"gas_combustion","max_rate":0.90,"max_kWe":1600,"kWh_kg":0.18,"storage_limit_kg_day":2000,"capture_CNY_kg":0.01,"store_CNY_kg":0.01,"use_CNY_kg":0.005},
+  "bes":{"min_kWh":400,"max_kWh":2400,"initial_kWh":1200,"terminal_kWh":1200,"charge_kW":800,"discharge_kW":800,"eta_c":0.95,"eta_d":0.95},
+  "hvac":{"work_h":[8,18],"work_C":[23,26],"off_C":[21.5,28],"initial_C":24.5,"terminal_C":24.5,"cop":3.2,
+    "max_kWe":[900,950,750],"UA_kWth_K":[175,185,140],"C_kWhth_K":[1575,1480,1400],"gain_work_kWth":[1050,1110,840],"gain_off_kWth":[315,333,252]},
+  "ev":{"eta_c":0.92,"eta_d":0.92,"site_charge_kW":560,"site_discharge_kW":680,
+    "groups":[
+      {"name":"private","n":120,"kWh":50,"charge_kW":7,"discharge_kW":5,"window_h":[9,17],"soc_min":0.2,"soc_max":0.95,"arrival":0.70,"target":0.80},
+      {"name":"taxi","n":40,"kWh":60,"charge_kW":30,"discharge_kW":20,"window_h":[11,13],"soc_min":0.2,"soc_max":0.90,"arrival":0.50,"target":0.85},
+      {"name":"bus","n":20,"kWh":200,"charge_kW":60,"discharge_kW":40,"window_h":[10,14],"soc_min":0.3,"soc_max":0.90,"arrival":0.80,"target":0.90},
+      {"name":"logistics","n":20,"kWh":80,"charge_kW":22,"discharge_kW":15,"window_h":[18,24],"soc_min":0.2,"soc_max":0.90,"arrival":0.60,"target":0.70}
+    ]}
+}
