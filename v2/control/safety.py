@@ -1,9 +1,16 @@
-"""设备可行区间与共享进线约束的欧氏投影。"""
+"""v2/control/safety.py
+安全投影：把协调后的功率投影到
+    {P_low <= P <= P_high} ∩ {P_HVAC + P_BES + P_EV <= cap}
+KKT 解为 clip(P - λ, P_low, P_high)，总功率对 λ 单调不增，用二分求 λ。
+存在可再生富余（net + sum(P) < 0）时，只回收自愿放电，设备强制放电保留。
+"""
 import numpy as np
 
 
+# %% 1. 安全投影
 def project(coordinated, bounds, cap, *, net=None):
-    """返回执行功率和不可避免的超限量（kW）。区间已包含设备恢复要求。"""
+    """返回 (投影后功率, 进线缺口)。"""
+    # 1) 校验输入
     power = np.asarray(coordinated, float)
     box = np.asarray(bounds, float)
     if box.shape != (3, 3) or power.shape != (3,):
@@ -12,12 +19,18 @@ def project(coordinated, bounds, cap, *, net=None):
         raise ValueError("Invalid powers or device bounds")
     if np.isnan(cap) or cap == -np.inf:
         raise ValueError("Invalid power cap")
+
     low, _, high = box.T
+
+    # 2) 设备下限之和已超过上限：必然超限，给下限并记录缺口
     if low.sum() > cap:
         return low.copy(), float(low.sum() - cap)
+
+    # 3) 先按设备区间裁剪
     result = power.clip(low, high)
+
+    # 4) 总功率超上限时按 KKT 投影 clip(power - λ, low, high)
     if result.sum() > cap:
-        # KKT 解为 clip(power - λ, low, high)，总功率对 λ 单调不增。
         left, right = 0., max(power - low)
         for _ in range(50):
             mid = (left + right) / 2
@@ -26,7 +39,8 @@ def project(coordinated, bounds, cap, *, net=None):
             else:
                 right = mid
         result = (power - right).clip(low, high)
-    # 禁止反送时，不为弃电而主动放电。终端恢复要求的强制放电仍保留。
+
+    # 5) 禁止反送：只收回为弃电而主动放电的部分
     if net is not None and net + result.sum() < 0:
         relief = np.maximum(0., np.minimum(high, 0.) - result)
         if relief.sum() > 0:

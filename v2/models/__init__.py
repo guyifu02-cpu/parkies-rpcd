@@ -1,16 +1,11 @@
-"""园区三类广义储能资源与结算模型。
+"""v2/models/__init__.py
+三类广义储能资源（HVAC、BES、EV）的统一接口：
 
-三个资源（HVAC、BES、EV）实现同一套接口，协调器、安全层与碳预算边界只依赖
-这套接口，不关心背后的物理差异：
+    bounds(t)   -> (low, mid, high)   当前步最小、中性、最大功率（kW）
+    features(t) -> tuple              观测中的归一化状态特征
+    pressure(t) -> float              对应 Lyapunov 队列的无量纲压力
+    step(t, p)  -> float              执行功率 p，返回该步约束缺口
 
-    bounds(t)   -> (low, mid, high)  当前步的最小、中性、最大功率（kW）
-    features(t) -> tuple             观测里代表该资源状态的归一化特征
-    pressure(t) -> float             该资源对应 Lyapunov 队列的无量纲压力
-    step(t, p)  -> float             以功率 p 执行一步，返回该步的约束缺口
-
-**mid 的统一定义：不做主动调节时的功率。** 也就是 Actor 动作取 0 时的请求：
-HVAC 是把温度保持在舒适带中心所需的功率；BES 是既不充也不放、但仍满足最小
-恢复要求时的功率（clamp(low, 0, high)）；EV 是离站前必须补足的那部分强制充电。
-因此 low 与 high 之差就是"可主动调节的余量"，碳预算边界也按同一 mid 估算
-未来必要排放。
+约定：mid = 不做主动调节时的功率（Actor 动作为 0 时的请求）。
+      low/high 相对 neutral 的余量就是可调部分。
 """

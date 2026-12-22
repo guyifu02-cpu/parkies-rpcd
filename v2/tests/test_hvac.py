@@ -11,7 +11,7 @@ def test_reachable_band_preserves_comfort_and_power(dt, fraction):
     h = HVAC(dt, 29 + 7 * np.cos((hours - 15) * np.pi / 12))
     assert len(h.features(0)) == 3
     for t in range(len(hours)):
-        lo, mid, hi = h.bounds(t)
+        lo, mid, hi = h.feasible_bounds(t)
         assert 0 <= lo <= mid <= hi <= 300.
         power = lo + fraction * (hi - lo)
         free = h.a * h.temp + h.gain[t]

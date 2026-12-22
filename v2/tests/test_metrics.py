@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from v2.analysis import paths
-from v2.analysis.metrics import (DAY_COLUMNS, aggregate, day_row, feasibility_flags,
+from v2.analysis.metrics import (DAY_COLUMNS, day_row, feasibility_flags, group_mean,
                                   paper_score, read_table, to_float, violation_fom,
                                   write_table)
 from v2.config import Config
@@ -37,7 +37,7 @@ def test_day_row_keeps_paper_column_names():
     row = day_row(_fake_trajectory(), cfg, method="RPCD-LyDDPG", day=2001)
     for name in ("NetCost", "CO2", "CarbonQuota", "CarbonExcess", "ComfortViolation",
                  "BES_FinalSOCDev", "EV_TerminalGap", "OverallFeasible", "PaperScore",
-                 "DecisionTime_ms", "QueueBacklog"):
+                 "QueueBacklog", "ComfortMargin"):
         assert name in row
     assert row["NetCost"] == pytest.approx(5200.)
     assert row["CO2"] == pytest.approx(4800.)
@@ -80,16 +80,16 @@ def test_feasibility_flags_cover_four_constraints():
     assert feasibility_flags(row)["OverallFeasible"] == 0.
 
 
-def test_aggregate_reports_mean_and_feasible_days():
+def test_group_mean_reports_mean_and_feasible_rate():
     cfg = Config()
     rows = [day_row(_fake_trajectory(cost=1000.), cfg, method="A", day=2001),
             day_row(_fake_trajectory(cost=3000., comfort=1.), cfg, method="A", day=2002),
             day_row(_fake_trajectory(cost=2000.), cfg, method="B", day=2001)]
-    summary = aggregate(rows)
+    summary = group_mean(rows, ("method",), ("NetCost", "OverallFeasible"))
     assert len(summary) == 2
     first = [r for r in summary if r["method"] == "A"][0]
     assert first["NetCost"] == pytest.approx(2000.)
-    assert first["FeasibleDays"] == 1 and first["Days"] == 2
+    assert first["OverallFeasible"] == pytest.approx(0.5)
 
 
 def test_table_round_trip(tmp_path, monkeypatch):

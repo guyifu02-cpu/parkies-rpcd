@@ -30,7 +30,6 @@ def test_config_matches_paper_calibration():
     assert c.cost_scale == 120.0           # carbon_cost_scale
     assert (c.carbon_l1, c.carbon_l2) == (2000.0, 5000.0)
     assert (c.carbon_lambda1, c.carbon_lambda2, c.carbon_lambda3) == (40.0, 80.0, 150.0)
-    assert c.carbon_price == pytest.approx(0.04)   # 第一档兼容读法，元/kg
     with pytest.raises(ValueError):
         Config(dt=1.0)
     with pytest.raises(ValueError):
@@ -89,11 +88,11 @@ def test_bes_defaults_match_paper_and_stay_inside_soc_band():
     assert (bes.capacity, bes.rating, bes.eta) == (1000., 300., .95)
     assert (bes.energy_min, bes.energy_max) == (150., 850.)
     assert (bes.energy, bes.target) == (500., 500.)
-    assert bes.bounds(0) == pytest.approx((-300., 0., 300.))
+    assert bes.feasible_bounds(0) == pytest.approx((-300., 0., 300.))
     for mode in ("min", "neutral", "max"):
         store = BES(.25, 96)
         for t in range(store.horizon):
-            lo, mid, hi = store.bounds(t)
+            lo, mid, hi = store.feasible_bounds(t)
             assert lo <= mid <= hi
             assert -300. - 1e-9 <= lo and hi <= 300. + 1e-9
             power = {"min": lo, "neutral": mid, "max": hi}[mode]
@@ -124,17 +123,17 @@ def test_ev_fleet_matches_paper_specs_and_connection_windows():
 def test_ev_bounds_respect_directional_ratings_and_meet_departure_targets():
     ev = EVFleet(.25, 96)
     # 三个接入窗口都从 9 时之后开始：日内前段不接入。
-    assert ev.bounds(0) == (0., 0., 0.)
+    assert ev.feasible_bounds(0) == (0., 0., 0.)
     max_charge = sum(c.charge_power for c in ev.cohorts)
     max_discharge = sum(c.discharge_power for c in ev.cohorts)
     for t in range(ev.horizon):
-        lo, mid, hi = ev.bounds(t)
+        lo, mid, hi = ev.feasible_bounds(t)
         assert np.isfinite([lo, mid, hi]).all() and lo <= mid <= hi
         assert -max_discharge - 1e-9 <= lo and hi <= max_charge + 1e-9
     for mode in ("min", "neutral", "max"):
         fleet = EVFleet(.25, 96)
         for t in range(fleet.horizon):
-            lo, mid, hi = fleet.bounds(t)
+            lo, mid, hi = fleet.feasible_bounds(t)
             power = {"min": lo, "neutral": mid, "max": hi}[mode]
             assert fleet.step(t, power) == pytest.approx(0., abs=1e-8)
         for i, c in enumerate(fleet.cohorts):

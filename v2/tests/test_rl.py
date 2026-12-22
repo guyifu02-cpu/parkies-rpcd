@@ -3,9 +3,11 @@ import numpy as np
 import pytest
 import torch
 
-from v2.agents.ddpg import DDPG
+from v2.agents.ddpg import BATCH, DDPG
 from v2.agents.sac import SAC
 from v2.agents.td3 import TD3
+
+STEPS = BATCH + 2       # 样本数超过批量阈值即可开始更新
 
 
 def test_ddpg_updates_and_round_trip(tmp_path):
@@ -13,7 +15,7 @@ def test_ddpg_updates_and_round_trip(tmp_path):
     agent = DDPG(len(obs), 42)
     before = agent.act(obs)
     np.testing.assert_array_equal(before, DDPG(len(obs), 42).act(obs))
-    for k in range(34):
+    for k in range(STEPS):
         action = agent.act(obs, explore=True)
         assert action.shape == (3,) and np.all(np.abs(action) <= 1)
         agent.learn(obs, action, 1., obs, k % 2, gamma=.98)
@@ -26,6 +28,13 @@ def test_ddpg_updates_and_round_trip(tmp_path):
     loaded = DDPG(3, 4).load(path)
     assert loaded.validation == agent.validation
     np.testing.assert_array_equal(after, loaded.act(obs))
+
+
+def test_explore_noise_can_be_decayed():
+    agent = DDPG(3, 42)
+    agent.set_explore_noise(.04)
+    assert agent.explore_noise == pytest.approx(.04)
+    assert agent.act(np.zeros(3), explore=True).shape == (3,)
 
 
 @pytest.mark.parametrize("key", ["comfort", "bes_gap", "ev_gap", "grid_excess", "carbon_excess"])
@@ -55,7 +64,7 @@ def test_agent_updates_and_round_trip(kind, tmp_path):
     action = agent.act(obs)
     assert action.shape == (3,) and np.isfinite(action).all()
     assert np.all(np.abs(action) <= 1)
-    for k in range(34):
+    for k in range(STEPS):
         explored = agent.act(obs, explore=True)
         assert explored.shape == (3,) and np.isfinite(explored).all()
         assert np.all(np.abs(explored) <= 1)
@@ -71,19 +80,18 @@ def test_agent_updates_and_round_trip(kind, tmp_path):
 
 
 def test_td3_delays_policy_updates():
-    obs = np.array([.3, .1, .4])
-    agent = TD3(len(obs), 3)
-    for k in range(64):
-        agent.learn(obs, np.zeros(3), 1., obs, 0, gamma=.98)
-    assert agent.updates == 64 - 31
+    agent = TD3(3, 3)
+    for k in range(STEPS):
+        agent.learn(np.zeros(3), np.zeros(3), 1., np.zeros(3), 0, gamma=.98)
+    # 样本数不足批量时不出更新；够批量后每次更新都计一次
+    assert agent.updates == STEPS - (BATCH - 1)
     assert agent.actor_updates == agent.updates // 2
 
 
 def test_sac_samples_stochastically_and_evaluates_deterministically():
-    obs = np.array([.3, .1, .4])
-    agent = SAC(len(obs), 5)
-    np.testing.assert_array_equal(agent.act(obs), agent.act(obs))
-    samples = [agent.act(obs, explore=True) for _ in range(8)]
+    agent = SAC(3, 5)
+    np.testing.assert_array_equal(agent.act(np.zeros(3)), agent.act(np.zeros(3)))
+    samples = [agent.act(np.zeros(3), explore=True) for _ in range(8)]
     assert any(not np.allclose(samples[0], s) for s in samples[1:])
     assert torch.isfinite(agent.alpha).all() and agent.alpha.item() > 0
 
@@ -109,7 +117,7 @@ def test_updates_keep_parameters_finite(kind):
     obs = np.array([.3, .1, .4])
     agent = kind(len(obs), 17)
     rng = np.random.default_rng(0)
-    for k in range(64):
+    for k in range(STEPS):
         state = rng.normal(0, .5, len(obs))
         agent.learn(state, agent.act(state, explore=True), float(rng.normal()),
                     state, 0, gamma=.98)
@@ -133,3 +141,14 @@ def test_agent_actions_fit_the_environment(kind):
         assert np.isfinite(reward)
         if done:
             break
+
+
+def test_td3_target_noise_is_reproducible_given_the_same_seed():
+    """目标策略平滑噪声必须由 seed 决定，不能受进程级 RNG 影响。"""
+    obs = np.array([.3, .1, .4])
+    first, second = TD3(3, 42), TD3(3, 42)
+    for _ in range(STEPS):
+        for agent in (first, second):
+            agent.learn(obs, np.zeros(3), 1., obs, 0, gamma=.98)
+    assert first.actor_updates > 0
+    np.testing.assert_array_equal(first.act(obs), second.act(obs))
